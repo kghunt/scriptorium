@@ -4,11 +4,13 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const fmt = n => (n ?? 0).toLocaleString();
 
-const S = { project: null, index: null, sel: null, doc: null, dirty: false, saving: false, collapsed: new Set(JSON.parse(localStorage.getItem("sc_collapsed") || "[]")), view: "write" };
+const S = { pid: new URLSearchParams(location.search).get("p") || localStorage.getItem("sc_pid") || null, project: null, index: null, sel: null, doc: null, dirty: false, saving: false, collapsed: new Set(JSON.parse(localStorage.getItem("sc_collapsed") || "[]")), view: "write" };
 const ICONS = { NOVEL:"📖", PLOT:"🧭", CHARACTER:"👤", WORLD:"🗺️", TIMELINE:"⏳", OBJECT:"🔑", ENTITY:"🏛️", CUSTOM:"✳️", ARCHIVE:"🗄️", TRASH:"🗑️" };
 
 async function api(method, path, body) {
-  const r = await fetch(path, { method, headers: body ? {"Content-Type":"application/json"} : {}, body: body ? JSON.stringify(body) : undefined });
+  const headers = body ? {"Content-Type":"application/json"} : {};
+  if (S.pid) headers["X-Project"] = S.pid;
+  const r = await fetch(path, { method, headers, body: body ? JSON.stringify(body) : undefined });
   if (r.status === 401) { location.href = "/login"; throw new Error("login"); }
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(data.detail || r.statusText);
@@ -32,8 +34,10 @@ async function askText(title, value = "") {
 // ------------------------------------------------------------- load
 async function load() {
   S.project = await api("GET", "/api/project");
+  S.pid = S.project.id; localStorage.setItem("sc_pid", S.pid);
   S.index = await api("GET", "/api/index");
-  $("#projName").textContent = S.project.name;
+  $("#projName").textContent = S.project.name + " ▾";
+  document.body.classList.toggle("nogame", !S.project.settings.gamify);
   document.title = S.project.name + " · Scriptorium";
   $("#roBanner").hidden = !S.project.readOnly;
   $("#wpBanner").hidden = !S.project.writeProblem; $("#wpBanner").textContent = S.project.writeProblem || "";
@@ -243,7 +247,7 @@ async function showView(v) {
   $$(".view").forEach(s => s.classList.toggle("on", s.id === "view-" + v));
   $("#info").style.display = v === "write" ? "" : "none";
   if (location.hash.slice(1) !== v) history.replaceState(null, "", v === "write" ? location.pathname : "#" + v);
-  const fn = { outline: renderOutline, characters: renderChars, timeline: renderTimeline, todos: renderTodos, goals: renderGoals, sprint: renderSprint, settings: renderSettings }[v];
+  const fn = { outline: renderOutline, characters: renderChars, timeline: renderTimeline, todos: renderTodos, goals: renderGoals, sprint: renderSprint, settings: renderSettings, projects: renderProjects }[v];
   if (fn) guard(fn);
 }
 
@@ -342,27 +346,27 @@ async function renderGoals() {
   const lvl = w => !w ? "" : w < maxHeat * .25 ? "l1" : w < maxHeat * .5 ? "l2" : w < maxHeat * .75 ? "l3" : "l4";
   const earned = g.achievements.filter(a => a.earned), locked = g.achievements.filter(a => !a.earned);
   $("#goals").innerHTML = `
-    ${g.nudge ? `<div class="nudge">${esc(g.nudge)}</div>` : ""}
+    ${g.nudge && g.gamify ? `<div class="nudge">${esc(g.nudge)}</div>` : ""}
     <div class="goalcards">
       ${goalCard("today", g.today, g.targets.daily)}
       ${goalCard("this week", g.week, g.targets.weekly)}
       ${goalCard("this month", g.month, g.targets.monthly)}
       ${goalCard("whole novel", g.total, g.projectTarget)}
     </div>
-    <div class="levelbox"><div class="row" style="justify-content:space-between"><span class="t">Level ${L.level} · ${esc(L.title)}</span>
+    ${g.gamify ? `<div class="levelbox"><div class="row" style="justify-content:space-between"><span class="t">Level ${L.level} · ${esc(L.title)}</span>
       <span class="muted">${fmt(L.xp)} XP · ${fmt(L.nextLevel - L.xp)} to level ${L.level + 1}</span></div>
       <div class="bar"><div style="width:${L.progress}%"></div></div>
-      <div class="muted" style="font-size:12px">1 XP per word · +100 daily goal · +300 weekly goal · +1,000 monthly goal · +50 per sprint</div></div>
+      <div class="muted" style="font-size:12px">1 XP per word · +100 daily goal · +300 weekly goal · +1,000 monthly goal · +50 per sprint</div></div>` : ""}
     <div class="stats">
-      <div class="stat"><div class="n">🔥 ${g.streak}</div><div class="l">day streak${g.targets.daily ? " (days you hit your goal)" : ""}</div></div>
-      <div class="stat"><div class="n">${g.bestStreak}</div><div class="l">best streak</div></div>
+      ${g.gamify ? `<div class="stat"><div class="n">🔥 ${g.streak}</div><div class="l">day streak${g.targets.daily ? " (days you hit your goal)" : ""}</div></div>
+      <div class="stat"><div class="n">${g.bestStreak}</div><div class="l">best streak</div></div>` : ""}
       <div class="stat"><div class="n">${fmt(g.bestDay.words)}</div><div class="l">best day${g.bestDay.date ? ` · ${g.bestDay.date}` : ""}</div></div>
       ${estimateCards(g)}
       <div class="stat"><div class="n">${g.chaptersDone}</div><div class="l">chapters at their target</div></div>
     </div>
     <h3>Last 6 months</h3><div class="heat">${g.heatmap.map(h => `<i class="${lvl(h.words)}" title="${h.date}: ${fmt(h.words)} words"></i>`).join("")}</div>
-    <h3>Achievements · ${earned.length} of ${g.achievements.length}</h3>
-    <div class="ach">${[...earned, ...locked].map(a => `<div class="badge ${a.earned ? "" : "locked"}"><span class="ic">${a.icon}</span><div><b>${esc(a.name)}</b><small>${esc(a.description)}${a.earned ? ` · ${a.earned}` : ""}</small></div></div>`).join("")}</div>
+    ${g.gamify ? `<h3>Achievements · ${earned.length} of ${g.achievements.length}</h3>
+    <div class="ach">${[...earned, ...locked].map(a => `<div class="badge ${a.earned ? "" : "locked"}"><span class="ic">${a.icon}</span><div><b>${esc(a.name)}</b><small>${esc(a.description)}${a.earned ? ` · ${a.earned}` : ""}</small></div></div>`).join("")}</div>` : ""}
     <h3>Targets</h3>
     <form class="goalform" id="goalForm">
       <label>Daily (words)<input type="number" id="gDay" value="${g.targets.daily || ""}" min="0" step="50"></label>
@@ -406,7 +410,7 @@ function updateHud(g) {
   $("#hudToday").title = g.nudge || "Words today";
   if (S.lastToday != null && dg && S.lastToday < dg && g.today >= dg)
     celebrate([{ icon: "🎯", name: "Daily goal reached!", description: `${fmt(g.today)} words today. Nice.` }]);
-  if (S.lastLevel != null && g.level.level > S.lastLevel)
+  if (g.gamify !== false && S.lastLevel != null && g.level.level > S.lastLevel)
     celebrate([{ icon: "⭐", name: `Level ${g.level.level}: ${g.level.title}`, description: "You levelled up." }]);
   S.lastToday = g.today; S.lastLevel = g.level.level;
 }
@@ -415,6 +419,7 @@ $$("#hudStreak,#hudToday,#hudLevel").forEach(el => el.onclick = () => showView("
 $("#hudSprint").onclick = () => showView("sprint");
 
 function celebrate(list) {
+  if (S.project && S.project.settings && !S.project.settings.gamify) return;
   (list || []).forEach((a, i) => setTimeout(() => {
     const t = document.createElement("div"); t.className = "toast";
     t.innerHTML = `<span class="ic">${a.icon}</span><div><b>${esc(a.name)}</b><span class="muted">${esc(a.description)}</span></div>`;
@@ -492,7 +497,50 @@ async function resumeSprint() {
   try { const g = await api("GET", "/api/goals"); if (g.activeSprint) { S.sprint = { ...g.activeSprint, end: new Date(g.activeSprint.started).getTime() + g.activeSprint.minutes * 60000 }; tickSprint(); } } catch {}
 }
 
-async function renderSettings() { await Promise.all([renderNotify(), renderBackup()]); }
+async function renderSettings() { await Promise.all([renderProjectSettings(), renderNotify(), renderBackup()]); }
+
+async function renderProjectSettings() {
+  const s = S.project.settings;
+  $("#projSettings").innerHTML = `<div class="nopts">
+    <label><input type="checkbox" id="psGame" ${s.gamify ? "checked" : ""}> Game features for this project: streaks, XP, levels, achievements and celebrations</label>
+    <label><input type="checkbox" id="psNotify" ${s.notify ? "checked" : ""}> Send notifications about this project</label>
+    <p class="muted">Targets, goals and notification choices below are saved separately for each project.</p></div>`;
+  const save = () => guard(async () => {
+    S.project.settings = await api("PUT", "/api/project-settings", { gamify: $("#psGame").checked, notify: $("#psNotify").checked });
+    document.body.classList.toggle("nogame", !S.project.settings.gamify); refreshHud(); renderNotify();
+  });
+  $("#psGame").onchange = save; $("#psNotify").onchange = save;
+}
+
+// ------------------------------------------------------------- projects
+async function renderProjects() {
+  const r = await api("GET", "/api/projects");
+  $("#projects").innerHTML = `<div class="cards">${r.projects.map(p => p.error ? `<div class="card"><h4>${esc(p.name)}</h4><p>${esc(p.error)}</p></div>` : `
+    <div class="card proj ${p.id === S.pid ? "cur" : ""}" data-pid="${p.id}"><h4>${esc(p.name)}</h4>
+      <div class="tag">${esc(p.folder)}${p.id === S.pid ? " · open now" : ""}</div>
+      <p>${fmt(p.words)} words${p.target ? ` of ${fmt(p.target)}` : ""} · ${fmt(p.today)} today</p>
+      ${p.target ? `<div class="bar" style="margin-top:8px"><div style="width:${pct(p.words, p.target)}%"></div></div>` : ""}
+      <p class="muted" style="font-size:12px">Edited ${esc(p.modified)}${p.settings.gamify ? "" : " · game features off"}${p.settings.notify ? "" : " · notifications off"}${p.readOnly ? " · open in desktop app" : ""}</p></div>`).join("")}</div>
+    <h3>New project</h3>
+    <form class="goalform" id="newProj"><label>Title<input id="npName" required placeholder="My next novel"></label>
+      <label>Author<input id="npAuthor" value="${esc(S.project?.author || "")}"></label>
+      <label>Target (words)<input type="number" id="npTarget" min="0" step="1000" placeholder="80000"></label>
+      <button>Create project</button></form>
+    <p class="muted">Projects live in ${esc(r.root)} on the NAS. Any novelWriter project you put in there shows up here, and new ones open in the novelWriter desktop app too.</p>`;
+  $$(".proj").forEach(el => el.onclick = () => switchProject(el.dataset.pid));
+  $("#newProj").onsubmit = e => { e.preventDefault(); guard(async () => {
+    const x = await api("POST", "/api/projects", { name: $("#npName").value, author: $("#npAuthor").value, target: +$("#npTarget").value || 0 });
+    switchProject(x.id);
+  }); };
+}
+async function switchProject(pid) {
+  if (S.dirty) await save();
+  S.pid = pid; localStorage.setItem("sc_pid", pid);
+  S.doc = null; S.sel = null; S.lastToday = S.lastLevel = null; S.sprint = null; tickSprint();
+  closeDoc(); history.replaceState(null, "", location.pathname + "?p=" + pid);
+  await load(); refreshHud(); resumeSprint(); showView("write");
+}
+$("#projName").onclick = () => showView("projects");
 
 // ------------------------------------------------------------- push notifications
 const b64ToBytes = s => { const p = "=".repeat((4 - s.length % 4) % 4); const r = atob((s + p).replace(/-/g, "+").replace(/_/g, "/")); return Uint8Array.from(r, c => c.charCodeAt(0)); };
@@ -605,7 +653,14 @@ setInterval(async () => {
 }, 15000);
 
 function start() {
-  load().then(() => { S.liveWords = S.project.novelWords; refreshHud(); resumeSprint(); swReg().catch(() => {}); setTimeout(() => pushPrompt().catch(() => {}), 2500); const h = location.hash.slice(1); if (h && document.getElementById("view-" + h)) showView(h); }).catch(e => {
+  load().catch(async e => {
+    if (e === "handled") throw e;
+    if (!/No novelWriter projects/.test(e.message)) throw e;
+    S.project = { settings: { gamify: true, notify: true }, author: "" };
+    $("#projName").textContent = "Scriptorium ▾"; showView("projects");
+    return Promise.reject("handled");
+  }).then(() => { S.liveWords = S.project.novelWords; refreshHud(); resumeSprint(); swReg().catch(() => {}); setTimeout(() => pushPrompt().catch(() => {}), 2500); const h = location.hash.slice(1); if (h && document.getElementById("view-" + h)) showView(h); }).catch(e => {
+    if (e === "handled") return;
     document.body.innerHTML = `<div style="padding:40px;max-width:640px;font-family:system-ui"><h2>Waiting for the project</h2><p>${esc(e.message)}</p><p style="color:#999">Retrying every 10 seconds…</p></div>`;
     setTimeout(() => location.reload(), 10000);
   });

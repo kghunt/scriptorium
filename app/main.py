@@ -20,33 +20,120 @@ from pydantic import BaseModel
 from backup import Backups
 from nwproject import CLASS_LABELS, Project, ReadOnlyError
 
-PROJECT_DIR = os.environ.get("PROJECT_DIR", "/project")
+from contextvars import ContextVar
+
+import projects as projlib
+
+# One top-level folder holds all your projects. (PROJECT_DIR is still accepted for older setups.)
+PROJECTS_DIR = os.environ.get("PROJECTS_DIR", "/projects")
+if not os.path.isdir(PROJECTS_DIR) and os.path.isdir(os.environ.get("PROJECT_DIR", "/project")):
+    PROJECTS_DIR = os.environ.get("PROJECT_DIR", "/project")
 BACKUP_DIR = os.environ.get("BACKUP_DIR", "/backups")
 PASSWORD = os.environ.get("APP_PASSWORD", "")
 HERE = os.path.dirname(os.path.abspath(__file__))
+DATA_DIR = os.path.join(PROJECTS_DIR, ".scriptorium")  # app-wide data: push keys and devices
 
-_project = None
+CURRENT: ContextVar[str | None] = ContextVar("project", default=None)
+_projects: dict[str, Project] = {}
+_backups: dict[str, Backups] = {}
+
+
+def project_list() -> list[dict]:
+    return projlib.discover(PROJECTS_DIR)
+
+
+def current_meta() -> dict:
+    """The project this request is about (from the X-Project header or ?p=), or the first one."""
+    lst = project_list()
+    if not lst:
+        raise HTTPException(503, f"No novelWriter projects found in {PROJECTS_DIR}. Create one on the "
+                                 "Projects page, or check the folder in docker-compose.yml.")
+    pid = CURRENT.get()
+    for p in lst:
+        if p["id"] == pid:
+            return p
+    return lst[0]
 
 
 def P() -> Project:
-    """The project, loaded on first use. If it isn't there yet, explain instead of crashing."""
-    global _project
-    if _project is None:
-        try:
-            _project = Project(PROJECT_DIR)
-        except FileNotFoundError:
-            raise HTTPException(503, f"No novelWriter project found in {PROJECT_DIR}. Check the project "
-                                     "folder in docker-compose.yml points at the folder that contains "
-                                     "nwProject.nwx. This page will keep checking.") from None
-    return _project
+    meta = current_meta()
+    pr = _projects.get(meta["id"])
+    if pr is None or pr.path != meta["path"]:
+        pr = _projects[meta["id"]] = Project(meta["path"])
+    return pr
 
 
-backups = Backups(PROJECT_DIR, BACKUP_DIR, os.environ.get("RCLONE_REMOTE"),
-                  keep=int(os.environ.get("BACKUP_KEEP", "30")),
-                  at=os.environ.get("BACKUP_TIME", "02:00"))
-backups.start_scheduler()
-PUSH = Push(os.path.join(PROJECT_DIR, "meta"))
-backups.on_fail = lambda msg: PUSH.send("Backup failed", msg[:180], kind="backupFailed", url="/#settings")
+def PID() -> str:
+    return current_meta()["id"]
+
+
+def B() -> Backups:
+    meta = current_meta()
+    b = _backups.get(meta["id"])
+    if b is None:
+        name = re.sub(r"[^\w.-]+", "_", meta["rel"] or meta["name"]).strip("_") or "project"
+        remote = os.environ.get("RCLONE_REMOTE")
+        b = _backups[meta["id"]] = Backups(meta["path"], os.path.join(BACKUP_DIR, name),
+                                          (remote.rstrip("/") + "/" + name) if remote else None,
+                                          keep=int(os.environ.get("BACKUP_KEEP", "30")),
+                                          at=os.environ.get("BACKUP_TIME", "02:00"))
+        b.on_fail = lambda msg, pid=meta["id"]: _in_project(pid, lambda: notify("Backup failed", msg[:180], "backupFailed", "#settings"))
+    return b
+
+
+def _in_project(pid: str, fn):
+    tok = CURRENT.set(pid)
+    try:
+        return fn()
+    finally:
+        CURRENT.reset(tok)
+
+
+def _backup_loop():
+    done_for = None
+    while True:
+        now = datetime.now()
+        if now.strftime("%H:%M") == os.environ.get("BACKUP_TIME", "02:00") and done_for != now.date():
+            done_for = now.date()
+            for meta in project_list():
+                try:
+                    _in_project(meta["id"], lambda: B().run())
+                except Exception:  # noqa: BLE001
+                    pass
+        time.sleep(20)
+
+
+threading.Thread(target=_backup_loop, daemon=True).start()
+PUSH = Push(DATA_DIR)
+
+
+def project_settings() -> dict:
+    s = P().side().get("settings", {})
+    return {"gamify": s.get("gamify", True), "notify": s.get("notify", True)}
+
+
+def notify_settings() -> dict:
+    from push import DEFAULTS
+    return DEFAULTS | P().side().get("notifySettings", {})
+
+
+def once(key: str) -> bool:
+    return PUSH.once(f"{PID()}:{key}")
+
+
+def notify(title: str, body: str, kind: str | None = None, view: str = "") -> dict:
+    """Send a notification about the current project, if its settings allow it."""
+    ps = project_settings()
+    if not ps["notify"]:
+        return {"sent": 0, "skipped": "notifications off for this project"}
+    if kind and not notify_settings().get(kind, True):
+        return {"sent": 0, "skipped": "turned off"}
+    if kind in ("goalReached", "achievements", "levelUp") and not ps["gamify"]:
+        return {"sent": 0, "skipped": "gamification off"}
+    if len(project_list()) > 1:
+        title = f"{current_meta()['name']}: {title}"
+    return PUSH.send(title, body, url=f"/?p={PID()}{view}")
+
 
 app = FastAPI(title="Scriptorium", docs_url=None, redoc_url=None)
 
@@ -54,6 +141,15 @@ app = FastAPI(title="Scriptorium", docs_url=None, redoc_url=None)
 # ------------------------------------------------------------------ password (optional)
 def _token() -> str:
     return hmac.new(PASSWORD.encode(), b"scriptorium", hashlib.sha256).hexdigest()
+
+
+@app.middleware("http")
+async def which_project(request: Request, call_next):
+    tok = CURRENT.set(request.headers.get("x-project") or request.query_params.get("p"))
+    try:
+        return await call_next(request)
+    finally:
+        CURRENT.reset(tok)
 
 
 @app.middleware("http")
@@ -119,6 +215,8 @@ def get_project():
     info["tree"] = P().tree()
     info["labels"] = CLASS_LABELS
     info["novelWords"] = P().novel_words()
+    info["id"] = PID()
+    info["settings"] = project_settings()
     return info
 
 
@@ -194,15 +292,15 @@ def _push_events():
         t = g["targets"].get(period)
         if t and g[key] >= t:
             stamp = today if period == "daily" else (date.today().strftime("%G-W%V") if period == "weekly" else today[:7])
-            if PUSH.once(f"goal-{period}-{stamp}"):
+            if once(f"goal-{period}-{stamp}"):
                 label = {"daily": "Daily", "weekly": "Weekly", "monthly": "Monthly"}[period]
-                PUSH.send(f"{label} goal reached 🎯", f"{g[key]:,} words. Nicely done.", kind="goalReached", url="/#goals")
+                notify(f"{label} goal reached 🎯", f"{g[key]:,} words. Nicely done.", "goalReached", "#goals")
     lv = g["level"]
-    if PUSH.once(f"level-{lv['level']}") and lv["level"] > 1:
-        PUSH.send(f"Level {lv['level']}: {lv['title']} ⭐", f"{lv['xp']:,} XP so far.", kind="levelUp", url="/#goals")
+    if once(f"level-{lv['level']}") and lv["level"] > 1:
+        notify(f"Level {lv['level']}: {lv['title']} ⭐", f"{lv['xp']:,} XP so far.", "levelUp", "#goals")
     for a in g["achievements"]:
-        if a["earned"] and PUSH.once(f"ach-{a['id']}") and a["earned"] == today:
-            PUSH.send(f"{a['icon']} {a['name']}", a["description"], kind="achievements", url="/#goals")
+        if a["earned"] and once(f"ach-{a['id']}") and a["earned"] == today:
+            notify(f"{a['icon']} {a['name']}", a["description"], "achievements", "#goals")
 
 
 # ------------------------------------------------------------------ index views
@@ -403,7 +501,8 @@ def _new_achievements(g: dict) -> list:
 @app.get("/api/goals")
 def goals():
     g = _progress()
-    g["newAchievements"] = _new_achievements(g)
+    g["gamify"] = project_settings()["gamify"]
+    g["newAchievements"] = _new_achievements(g) if g["gamify"] else []
     return g
 
 
@@ -411,8 +510,10 @@ def goals():
 def status():
     """Small summary for the header: today against goal, streak, level."""
     g = _progress()
+    ps = project_settings()
     return {k: g[k] for k in ("today", "week", "month", "targets", "streak", "level", "nudge", "total",
-                              "projectTarget")} | {"newAchievements": _new_achievements(g)}
+                              "projectTarget")} | {"newAchievements": _new_achievements(g) if ps["gamify"] else [],
+                                                   "gamify": ps["gamify"], "project": current_meta()["name"]}
 
 
 class Goals(BaseModel):
@@ -482,13 +583,13 @@ def cancel_sprint():
 # ------------------------------------------------------------------ backups
 @app.get("/api/backup")
 def backup_status():
-    return {"state": backups.state, "remote": backups.remote, "at": backups.at,
-            "keep": backups.keep, "snapshots": backups.snapshots()[:50]}
+    b = B()
+    return {"state": b.state, "remote": b.remote, "at": b.at, "keep": b.keep, "snapshots": b.snapshots()[:50]}
 
 
 @app.post("/api/backup")
 def backup_now():
-    backups.run()
+    B().run()
     return backup_status()
 
 
@@ -496,10 +597,68 @@ def backup_now():
 def download_snapshot(name: str):
     if not re.fullmatch(r"[\w.\-]+\.zip", name):
         raise HTTPException(400, "bad name")
-    p = os.path.join(BACKUP_DIR, name)
+    p = os.path.join(B().backup_dir, name)
     if not os.path.exists(p):
         raise HTTPException(404, "not found")
     return FileResponse(p, filename=name)
+
+
+# ------------------------------------------------------------------ projects
+@app.get("/api/projects")
+def list_projects():
+    out = []
+    for meta in project_list():
+        def summary():
+            p = P()
+            info = p.info()
+            side = p.side()
+            hist = side.get("history", {})
+            today = hist.get(date.today().isoformat())
+            return {"id": meta["id"], "name": meta["name"], "folder": meta["rel"] or ".",
+                    "words": p.novel_words(), "target": info["projectTarget"],
+                    "today": max(0, today["end"] - today["start"]) if today else 0,
+                    "modified": datetime.fromtimestamp(meta["modified"]).strftime("%Y-%m-%d %H:%M"),
+                    "settings": project_settings(), "readOnly": info["readOnly"]}
+        try:
+            out.append(_in_project(meta["id"], summary))
+        except Exception as e:  # noqa: BLE001
+            out.append({"id": meta["id"], "name": meta["name"], "folder": meta["rel"], "error": str(e)})
+    return {"root": PROJECTS_DIR, "projects": out}
+
+
+class NewProject(BaseModel):
+    name: str
+    author: str = ""
+    target: int = 0
+
+
+@app.post("/api/projects")
+def new_project(x: NewProject):
+    if not x.name.strip():
+        raise HTTPException(400, "Give the project a name")
+    try:
+        path = projlib.create(PROJECTS_DIR, x.name.strip(), x.author.strip(), x.target)
+    except FileExistsError as e:
+        raise HTTPException(400, str(e)) from None
+    rel = os.path.relpath(path, PROJECTS_DIR)
+    return {"id": projlib.pid_for("" if rel == "." else rel)}
+
+
+class ProjectSettings(BaseModel):
+    gamify: bool | None = None
+    notify: bool | None = None
+
+
+@app.put("/api/project-settings")
+def set_project_settings(x: ProjectSettings):
+    data = P().side()
+    s = data.setdefault("settings", {})
+    if x.gamify is not None:
+        s["gamify"] = x.gamify
+    if x.notify is not None:
+        s["notify"] = x.notify
+    P().save_side(data)
+    return project_settings()
 
 
 # ------------------------------------------------------------------ push notifications
@@ -532,12 +691,18 @@ def push_unsubscribe(x: Endpoint):
 
 @app.get("/api/push")
 def push_info():
-    return {"settings": PUSH.settings(), "devices": PUSH.devices()}
+    return {"settings": notify_settings(), "project": project_settings(), "devices": PUSH.devices()}
 
 
 @app.put("/api/push")
 def push_settings(s: dict):
-    return {"settings": PUSH.set_settings(s), "devices": PUSH.devices()}
+    from push import DEFAULTS
+    data = P().side()
+    cur = DEFAULTS | data.get("notifySettings", {})
+    cur.update({k: v for k, v in s.items() if k in DEFAULTS})
+    data["notifySettings"] = cur
+    P().save_side(data)
+    return push_info()
 
 
 @app.post("/api/push/test")
@@ -561,17 +726,25 @@ def _push_loop():
 def _push_tick():
     if not PUSH.devices():
         return
-    s = PUSH.settings()
+    for meta in project_list():
+        try:
+            _in_project(meta["id"], _project_tick)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _project_tick():
+    s = notify_settings()
     now = datetime.now()
     hm, today = now.strftime("%H:%M"), now.date().isoformat()
     data = P().side()
     a = data.get("activeSprint")
     if a:
         end = datetime.fromisoformat(a["started"]) + timedelta(minutes=a["minutes"])
-        if now >= end and PUSH.once(f"sprint-{a['started']}"):
+        if now >= end and once(f"sprint-{a['started']}"):
             words = max(0, P().novel_words() - a["startWords"])
-            PUSH.send("Sprint over ⏱️", f"{words:,} words in {a['minutes']} minutes"
-                      + (f" (goal {a['goal']:,})" if a.get("goal") else "") + ".", kind="sprintEnd", url="/#sprint")
+            notify("Sprint over ⏱️", f"{words:,} words in {a['minutes']} minutes"
+                   + (f" (goal {a['goal']:,})" if a.get("goal") else "") + ".", "sprintEnd", "#sprint")
         if now >= end + timedelta(minutes=2):
             finish_sprint()
     if hm not in (s["reminderTime"], s["streakTime"], s["weeklyTime"]):
@@ -579,20 +752,20 @@ def _push_tick():
     g = _progress()
     dg = g["targets"]["daily"]
     behind = (g["today"] < dg) if dg else g["today"] == 0
-    if s["reminder"] and hm == s["reminderTime"] and behind and PUSH.once(f"remind-{today}"):
+    gam = project_settings()["gamify"]
+    if s["reminder"] and hm == s["reminderTime"] and behind and once(f"remind-{today}"):
         body = (f"{dg - g['today']:,} words to go today." if dg else "You haven't written anything today yet.")
-        PUSH.send("Time to write ✒️", body + (f" Your streak is {g['streak']} days." if g["streak"] else ""),
-                  kind="reminder", url="/")
-    if s["streakWarning"] and hm == s["streakTime"] and behind and g["streak"] and PUSH.once(f"streak-{today}"):
-        PUSH.send(f"🔥 Your {g['streak']}-day streak ends at midnight",
-                  (f"{dg - g['today']:,} words keeps it alive." if dg else "A few words keeps it alive."),
-                  kind="streakWarning", url="/")
-    if s["weekly"] and hm == s["weeklyTime"] and now.weekday() == int(s["weeklyDay"]) and PUSH.once(f"week-{today}"):
+        notify("Time to write ✒️", body + (f" Your streak is {g['streak']} days." if g["streak"] and gam else ""),
+               "reminder")
+    if gam and s["streakWarning"] and hm == s["streakTime"] and behind and g["streak"] and once(f"streak-{today}"):
+        notify(f"🔥 Your {g['streak']}-day streak ends at midnight",
+               (f"{dg - g['today']:,} words keeps it alive." if dg else "A few words keeps it alive."), "streakWarning")
+    if s["weekly"] and hm == s["weeklyTime"] and now.weekday() == int(s["weeklyDay"]) and once(f"week-{today}"):
         wt = g["targets"]["weekly"]
-        PUSH.send("Your writing week 📅",
-                  f"{g['week']:,} words this week" + (f" (goal {wt:,})" if wt else "")
-                  + f". Streak {g['streak']} days. Level {g['level']['level']}, {g['level']['title']}.",
-                  kind="weekly", url="/#goals")
+        notify("Your writing week 📅",
+               f"{g['week']:,} words this week" + (f" (goal {wt:,})" if wt else "")
+               + (f". Streak {g['streak']} days. Level {g['level']['level']}, {g['level']['title']}." if gam else "."),
+               "weekly", "#goals")
 
 
 threading.Thread(target=_push_loop, daemon=True).start()

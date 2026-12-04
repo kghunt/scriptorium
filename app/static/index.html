@@ -17,7 +17,7 @@
 <body>
 <header id="top">
   <button id="menuBtn" class="icon" title="Show or hide the project tree">☰</button>
-  <div id="projName">Scriptorium</div>
+  <button id="projName" title="Switch or create projects">Scriptorium</button>
   <nav id="tabs">
     <button data-view="write" class="on">Write</button>
     <button data-view="outline">Outline</button>
@@ -97,8 +97,10 @@
   </section>
   <section id="view-goals" class="view"><h2>Goals</h2><div id="goals"></div></section>
   <section id="view-sprint" class="view"><h2>Writing sprint</h2><div id="sprint"></div></section>
+  <section id="view-projects" class="view"><h2>Projects</h2><div id="projects"></div></section>
   <section id="view-settings" class="view">
-    <h2>Notifications</h2><div id="notify"></div>
+    <h2>This project</h2><div id="projSettings"></div>
+    <h2 style="margin-top:34px">Notifications</h2><div id="notify"></div>
     <h2 style="margin-top:34px">Backup</h2><div id="backup"></div></section>
 </main>
 

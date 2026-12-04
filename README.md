@@ -1,11 +1,12 @@
 # Scriptorium
 
-A web version of novelWriter that runs in Docker on your NAS. It opens and saves the same project files as the novelWriter desktop app, so you can write in the desktop app at home and in a browser anywhere else.
+A web version of novelWriter that runs in Docker on your NAS. Point it at one folder and it finds every novelWriter project inside (you can create new ones from the app too). It opens and saves the same project files as the novelWriter desktop app, so you can write in the desktop app at home and in a browser anywhere else.
 
 You reach it privately over Tailscale from any of your machines. It's never exposed to the internet.
 
 ## What it does
 
+- **Projects**: switch between projects, or create a new one, from the project name at the top left. Targets, game features and notifications are set separately for each project, and you can turn game features or notifications off for any project.
 - **Write**: the project tree, an editor with autosave, word counts, synopsis, tags and references.
 - **Outline**: every chapter with its synopsis, POV, word count against its target, and to-dos.
 - **Characters**: character sheets with fields (role, appearance, backstory, arc…) and the chapters each character appears in.
@@ -38,7 +39,7 @@ Open `docker-compose.yml` and change the lines marked `CHANGE ME`:
 
 - `TS_AUTHKEY`: the key from step 1.
 - `PUID` / `PGID`: your NAS user's IDs, so the files stay owned by you. Enable SSH under Control Panel → Terminal, log in and run `id yourusername`.
-- The project path, if yours isn't `/volume1/quick/My Novel/My Novel`. It must be the folder that contains `nwProject.nwx`. In the UGOS File Manager, right-click the folder and choose Properties to see its full path.
+- The projects folder: the top-level folder that holds your novelWriter projects (each in its own folder, up to three levels deep). In the UGOS File Manager, right-click the folder and choose Properties to see its full path.
 
 There's no `.env` file and no image to build, because UGOS doesn't always handle either. The first start installs what's needed, so it takes a minute or two.
 
@@ -92,7 +93,7 @@ The off-site copy is a mirror of the project. Older versions of changed files ar
 
 ## Troubleshooting
 
-- **"Couldn't load the project"**: the project path in `docker-compose.yml` is wrong. It must be the folder that contains `nwProject.nwx`.
+- **"Couldn't load the project"**: the projects folder in `docker-compose.yml` is wrong. It must be the folder that contains `nwProject.nwx`.
 - **Read-only banner that won't go away**: the desktop app is open, or crashed and left `nwProject.lock` behind. Opening and closing novelWriter clears it.
 - **Can't save, permission denied**: check `PUID`/`PGID` in `docker-compose.yml`. On start, Scriptorium hands any root-owned folders (ones Docker created) back to that user, and logs a warning if it still can't write (`sudo docker logs scriptorium`). As a last resort, set `RUN_AS_ROOT: "true"`.
 - **Tailscale doesn't connect**: check the logs with `sudo docker logs scriptorium-tailscale`. Auth keys expire, so if the first start was late, make a new key, delete the contents of `tailscale/state`, and start it again.

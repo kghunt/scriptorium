@@ -36,14 +36,14 @@ services:
       RCLONE_CONFIG: /config/rclone/rclone.conf
       BACKUP_TIME: "02:00"
       BACKUP_KEEP: "30"
-      PROJECT_DIR: /project
+      PROJECTS_DIR: /projects
       BACKUP_DIR: /backups
       HOME: /tmp
       PYTHONUNBUFFERED: "1"
     volumes:
       - /volume1/docker/scriptorium/app:/app:ro
       - /volume1/docker/scriptorium/rclone:/config/rclone
-      - "/volume1/quick/My Novel/My Novel:/project"   # CHANGE ME if your path differs
-      - "/volume1/quick/My Novel/Backups:/backups"
+      - "/volume1/Docs/scriptorium:/projects"   # CHANGE ME: folder that holds all your projects
+      - "/volume1/Docs/scriptorium/Backups:/backups"
     command: ["sh", "/app/start.sh"]
     restart: unless-stopped

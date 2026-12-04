@@ -9,16 +9,17 @@ if ! command -v rclone >/dev/null 2>&1; then
 fi
 pip install --no-cache-dir -q --root-user-action=ignore -r /app/requirements.txt
 
-mkdir -p /backups /project/meta /project/content
+mkdir -p /backups
 
 # Docker creates missing folders as root, which your user then can't write to.
 # Hand anything owned by root back to your user (your own files are left alone).
-for d in /project /backups /config/rclone; do
+for d in /projects /project /backups /config/rclone; do
+  [ -d "$d" ] || continue
   find "$d" -user 0 -exec chown "$PUID:$PGID" {} + 2>/dev/null || true
 done
 
 # Check we can actually write, and explain if not.
-for d in /project /project/meta /project/content /backups; do
+for d in /projects /backups; do
   if ! setpriv --reuid="$PUID" --regid="$PGID" --clear-groups sh -c "touch '$d/.scriptorium_check' && rm -f '$d/.scriptorium_check'" 2>/dev/null; then
     echo "WARNING: user $PUID:$PGID cannot write to $d"
     echo "         Owner and permissions: $(stat -c '%u:%g %A' "$d")"

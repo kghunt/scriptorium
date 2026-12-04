@@ -196,3 +196,8 @@ body.focus main{height:auto}
   #sideShade{position:fixed;inset:0;background:#0008;z-index:19}
   body.side-open #sideShade{display:block}
 }
+
+#projName{background:none;border:none;font-family:var(--serif);font-size:18px;padding:4px 6px;white-space:nowrap;max-width:40vw;overflow:hidden;text-overflow:ellipsis}
+#projName:hover{color:var(--accent)}
+.card.cur{border-color:var(--accent)}
+body.nogame #hudStreak,body.nogame #hudLevel{display:none !important}
