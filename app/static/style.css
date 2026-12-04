@@ -161,3 +161,11 @@ dialog menu{display:flex;justify-content:flex-end;gap:8px;padding:0;margin:16px 
 .confetti{position:fixed;top:-10px;width:8px;height:12px;z-index:60;pointer-events:none;animation:fall linear forwards}
 @keyframes fall{to{transform:translateY(105vh) rotate(720deg)}}
 @media (max-width:900px){#hudLevel,#hudToday{display:none}}
+
+.nopts{display:grid;gap:10px;max-width:620px}
+.nopts .row{gap:8px}
+.nopts label{display:flex;gap:8px;align-items:center;font-size:14px;color:var(--text);cursor:pointer}
+.nopts input[type=checkbox]{width:16px;height:16px;accent-color:var(--accent)}
+.nopts input[type=time],.nopts select{padding:4px 6px}
+
+#wpBanner{background:#5a2626;color:#f6c8c0;padding:6px 14px;font-size:13px}

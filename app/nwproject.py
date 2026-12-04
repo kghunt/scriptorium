@@ -182,6 +182,20 @@ class Project:
             "expanded": (m.get("expanded") == "yes") if m is not None else False,
         }
 
+    def write_problem(self) -> str | None:
+        """None if the app can write to the project, otherwise what's wrong."""
+        for d in (self.path, self.content_dir, self.meta_dir):
+            try:
+                os.makedirs(d, exist_ok=True)
+                fd, tmp = tempfile.mkstemp(dir=d, prefix=".tmp_check_")
+                os.close(fd)
+                os.unlink(tmp)
+            except OSError as e:
+                uid = os.getuid() if hasattr(os, "getuid") else "?"
+                return (f"Scriptorium can't save to {d} ({e.strerror}). It runs as user {uid}: set PUID and PGID "
+                        "in docker-compose.yml to the owner of the project folder, then restart.")
+        return None
+
     def info(self) -> dict:
         with self.lock:
             root = self._load()
@@ -195,6 +209,7 @@ class Project:
                 "projectTarget": int(pt.text or 0) if pt is not None and (pt.text or "0").isdigit() else 0,
                 "dailyTarget": int(dt.text or 0) if dt is not None and (dt.text or "0").isdigit() else 0,
                 "readOnly": self.desktop_open,
+                "writeProblem": self.write_problem(),
             }
 
     def tree(self) -> list:

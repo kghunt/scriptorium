@@ -5,9 +5,12 @@ import hashlib
 import hmac
 import os
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 import gamify
+import threading
+import time
+from push import Push
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
@@ -42,6 +45,8 @@ backups = Backups(PROJECT_DIR, BACKUP_DIR, os.environ.get("RCLONE_REMOTE"),
                   keep=int(os.environ.get("BACKUP_KEEP", "30")),
                   at=os.environ.get("BACKUP_TIME", "02:00"))
 backups.start_scheduler()
+PUSH = Push(os.path.join(PROJECT_DIR, "meta"))
+backups.on_fail = lambda msg: PUSH.send("Backup failed", msg[:180], kind="backupFailed", url="/#settings")
 
 app = FastAPI(title="Scriptorium", docs_url=None, redoc_url=None)
 
@@ -53,7 +58,7 @@ def _token() -> str:
 
 @app.middleware("http")
 async def auth(request: Request, call_next):
-    if PASSWORD and request.url.path not in ("/login",) and request.cookies.get("sc_auth") != _token():
+    if PASSWORD and request.url.path not in ("/login", "/manifest.webmanifest", "/sw.js") and not request.url.path.startswith("/static/icon") and not request.url.path.startswith("/static/apple") and request.cookies.get("sc_auth") != _token():
         if request.url.path.startswith("/api/"):
             return JSONResponse({"detail": "Not logged in"}, status_code=401)
         return RedirectResponse("/login")
@@ -87,6 +92,19 @@ async def login(request: Request):
 @app.exception_handler(ReadOnlyError)
 async def ro_handler(_, exc):
     return JSONResponse({"detail": str(exc)}, status_code=423)
+
+
+@app.exception_handler(PermissionError)
+async def perm_handler(_, exc):
+    uid = os.getuid() if hasattr(os, "getuid") else "?"
+    return JSONResponse({"detail": f"Permission denied writing {getattr(exc, 'filename', '') or 'a file'}. "
+                         f"The app runs as user {uid}; check PUID/PGID in docker-compose.yml match the owner "
+                         "of the project folder."}, status_code=500)
+
+
+@app.exception_handler(Exception)
+async def any_handler(_, exc):
+    return JSONResponse({"detail": f"{type(exc).__name__}: {exc}"}, status_code=500)
 
 
 @app.exception_handler(KeyError)
@@ -161,7 +179,30 @@ class DocBody(BaseModel):
 @app.put("/api/docs/{handle}")
 def put_doc(handle: str, x: DocBody):
     counts = P().write_doc(handle, x.text)
+    try:
+        _push_events()
+    except Exception:  # noqa: BLE001  never let a notification problem block a save
+        pass
     return {"counts": counts, "novelWords": P().novel_words()}
+
+
+def _push_events():
+    """Notify other devices about a goal reached, a new level or a new achievement."""
+    g = _progress()
+    today = date.today().isoformat()
+    for period, key in (("daily", "today"), ("weekly", "week"), ("monthly", "month")):
+        t = g["targets"].get(period)
+        if t and g[key] >= t:
+            stamp = today if period == "daily" else (date.today().strftime("%G-W%V") if period == "weekly" else today[:7])
+            if PUSH.once(f"goal-{period}-{stamp}"):
+                label = {"daily": "Daily", "weekly": "Weekly", "monthly": "Monthly"}[period]
+                PUSH.send(f"{label} goal reached 🎯", f"{g[key]:,} words. Nicely done.", kind="goalReached", url="/#goals")
+    lv = g["level"]
+    if PUSH.once(f"level-{lv['level']}") and lv["level"] > 1:
+        PUSH.send(f"Level {lv['level']}: {lv['title']} ⭐", f"{lv['xp']:,} XP so far.", kind="levelUp", url="/#goals")
+    for a in g["achievements"]:
+        if a["earned"] and PUSH.once(f"ach-{a['id']}") and a["earned"] == today:
+            PUSH.send(f"{a['icon']} {a['name']}", a["description"], kind="achievements", url="/#goals")
 
 
 # ------------------------------------------------------------------ index views
@@ -321,8 +362,30 @@ def _progress() -> dict:
         if left > 0:
             per_day = max(0, -(-(info["projectTarget"] - total) // left))
     g.update(projectTarget=info["projectTarget"], deadline=deadline, neededPerDay=per_day,
-             chaptersDone=done)
+             chaptersDone=done, estimate=_estimate(total, info["projectTarget"], targets, data))
     return g
+
+
+def _estimate(total: int, target: int, targets: dict, data: dict) -> dict | None:
+    """When you'd finish if you hit your targets, and at your recent pace."""
+    if not target or total >= target:
+        return None
+    left = target - total
+    rates = [r for r in (targets.get("daily") or 0, (targets.get("weekly") or 0) / 7,
+                         (targets.get("monthly") or 0) / 30.44) if r]
+    out = {"wordsLeft": left}
+    if rates:
+        rate = max(rates)
+        days = -(-left // int(rate)) if rate >= 1 else None
+        if days:
+            out.update(planRate=round(rate), planDate=(date.today() + timedelta(days=days)).isoformat(), planDays=days)
+    words = gamify.daily_words(data.get("history", {}))
+    recent = [words.get(date.today() - timedelta(days=i), 0) for i in range(1, 15)]
+    avg = sum(recent) / 14
+    if avg >= 1:
+        days = -(-left // int(avg)) if avg >= 1 else None
+        out.update(recentRate=round(avg), recentDate=(date.today() + timedelta(days=days)).isoformat())
+    return out
 
 
 def _new_achievements(g: dict) -> list:
@@ -397,7 +460,8 @@ def finish_sprint():
     data = P().side()
     s = data.pop("activeSprint", None)
     if not s:
-        raise HTTPException(400, "No sprint running")
+        last = (data.get("sprints") or [None])[-1]
+        return {"sprint": last, "newAchievements": [], "alreadyFinished": True}
     s["finished"] = datetime.now().isoformat(timespec="seconds")
     s["words"] = max(0, P().novel_words() - s["startWords"])
     s["won"] = bool(s["goal"]) and s["words"] >= s["goal"]
@@ -436,6 +500,113 @@ def download_snapshot(name: str):
     if not os.path.exists(p):
         raise HTTPException(404, "not found")
     return FileResponse(p, filename=name)
+
+
+# ------------------------------------------------------------------ push notifications
+@app.get("/api/push/key")
+def push_key():
+    return {"key": PUSH.public_key()}
+
+
+class PushSub(BaseModel):
+    subscription: dict
+    name: str = "Device"
+
+
+@app.post("/api/push/subscribe")
+def push_subscribe(x: PushSub, request: Request):
+    origin = request.headers.get("origin") or f"{request.url.scheme}://{request.url.netloc}"
+    PUSH.subscribe(x.subscription, x.name, origin)
+    return {"devices": PUSH.devices()}
+
+
+class Endpoint(BaseModel):
+    endpoint: str
+
+
+@app.post("/api/push/unsubscribe")
+def push_unsubscribe(x: Endpoint):
+    PUSH.unsubscribe(x.endpoint)
+    return {"devices": PUSH.devices()}
+
+
+@app.get("/api/push")
+def push_info():
+    return {"settings": PUSH.settings(), "devices": PUSH.devices()}
+
+
+@app.put("/api/push")
+def push_settings(s: dict):
+    return {"settings": PUSH.set_settings(s), "devices": PUSH.devices()}
+
+
+@app.post("/api/push/test")
+def push_test():
+    r = PUSH.send("Scriptorium", "Notifications are working. Now go and write something. ✒️", url="/")
+    if not r.get("sent") and not r.get("errors"):
+        raise HTTPException(400, "No devices are set up for notifications yet.")
+    return r
+
+
+def _push_loop():
+    """Reminders, streak warnings, weekly summary and sprint endings."""
+    while True:
+        try:
+            _push_tick()
+        except Exception:  # noqa: BLE001
+            pass
+        time.sleep(20)
+
+
+def _push_tick():
+    if not PUSH.devices():
+        return
+    s = PUSH.settings()
+    now = datetime.now()
+    hm, today = now.strftime("%H:%M"), now.date().isoformat()
+    data = P().side()
+    a = data.get("activeSprint")
+    if a:
+        end = datetime.fromisoformat(a["started"]) + timedelta(minutes=a["minutes"])
+        if now >= end and PUSH.once(f"sprint-{a['started']}"):
+            words = max(0, P().novel_words() - a["startWords"])
+            PUSH.send("Sprint over ⏱️", f"{words:,} words in {a['minutes']} minutes"
+                      + (f" (goal {a['goal']:,})" if a.get("goal") else "") + ".", kind="sprintEnd", url="/#sprint")
+        if now >= end + timedelta(minutes=2):
+            finish_sprint()
+    if hm not in (s["reminderTime"], s["streakTime"], s["weeklyTime"]):
+        return
+    g = _progress()
+    dg = g["targets"]["daily"]
+    behind = (g["today"] < dg) if dg else g["today"] == 0
+    if s["reminder"] and hm == s["reminderTime"] and behind and PUSH.once(f"remind-{today}"):
+        body = (f"{dg - g['today']:,} words to go today." if dg else "You haven't written anything today yet.")
+        PUSH.send("Time to write ✒️", body + (f" Your streak is {g['streak']} days." if g["streak"] else ""),
+                  kind="reminder", url="/")
+    if s["streakWarning"] and hm == s["streakTime"] and behind and g["streak"] and PUSH.once(f"streak-{today}"):
+        PUSH.send(f"🔥 Your {g['streak']}-day streak ends at midnight",
+                  (f"{dg - g['today']:,} words keeps it alive." if dg else "A few words keeps it alive."),
+                  kind="streakWarning", url="/")
+    if s["weekly"] and hm == s["weeklyTime"] and now.weekday() == int(s["weeklyDay"]) and PUSH.once(f"week-{today}"):
+        wt = g["targets"]["weekly"]
+        PUSH.send("Your writing week 📅",
+                  f"{g['week']:,} words this week" + (f" (goal {wt:,})" if wt else "")
+                  + f". Streak {g['streak']} days. Level {g['level']['level']}, {g['level']['title']}.",
+                  kind="weekly", url="/#goals")
+
+
+threading.Thread(target=_push_loop, daemon=True).start()
+
+
+@app.get("/sw.js")
+def service_worker():
+    return FileResponse(os.path.join(HERE, "static", "sw.js"), media_type="text/javascript",
+                        headers={"Service-Worker-Allowed": "/", "Cache-Control": "no-cache"})
+
+
+@app.get("/manifest.webmanifest")
+def manifest():
+    return FileResponse(os.path.join(HERE, "static", "manifest.webmanifest"), media_type="application/manifest+json")
 
 
 # ------------------------------------------------------------------ front end

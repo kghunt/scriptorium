@@ -36,6 +36,7 @@ async function load() {
   $("#projName").textContent = S.project.name;
   document.title = S.project.name + " · Scriptorium";
   $("#roBanner").hidden = !S.project.readOnly;
+  $("#wpBanner").hidden = !S.project.writeProblem; $("#wpBanner").textContent = S.project.writeProblem || "";
   $("#editor").readOnly = S.project.readOnly;
   renderProgress(S.project.novelWords);
   renderTree();
@@ -233,7 +234,8 @@ async function showView(v) {
   $$("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.view === v));
   $$(".view").forEach(s => s.classList.toggle("on", s.id === "view-" + v));
   $("#info").style.display = v === "write" ? "" : "none";
-  const fn = { outline: renderOutline, characters: renderChars, timeline: renderTimeline, todos: renderTodos, goals: renderGoals, sprint: renderSprint, backup: renderBackup }[v];
+  if (location.hash.slice(1) !== v) history.replaceState(null, "", v === "write" ? location.pathname : "#" + v);
+  const fn = { outline: renderOutline, characters: renderChars, timeline: renderTimeline, todos: renderTodos, goals: renderGoals, sprint: renderSprint, settings: renderSettings }[v];
   if (fn) guard(fn);
 }
 
@@ -347,7 +349,7 @@ async function renderGoals() {
       <div class="stat"><div class="n">🔥 ${g.streak}</div><div class="l">day streak${g.targets.daily ? " (days you hit your goal)" : ""}</div></div>
       <div class="stat"><div class="n">${g.bestStreak}</div><div class="l">best streak</div></div>
       <div class="stat"><div class="n">${fmt(g.bestDay.words)}</div><div class="l">best day${g.bestDay.date ? ` · ${g.bestDay.date}` : ""}</div></div>
-      <div class="stat"><div class="n">${g.neededPerDay != null ? fmt(g.neededPerDay) : "—"}</div><div class="l">${g.neededPerDay != null ? "words a day to hit your deadline" : "set a deadline to see your pace"}</div></div>
+      ${estimateCards(g)}
       <div class="stat"><div class="n">${g.chaptersDone}</div><div class="l">chapters at their target</div></div>
     </div>
     <h3>Last 6 months</h3><div class="heat">${g.heatmap.map(h => `<i class="${lvl(h.words)}" title="${h.date}: ${fmt(h.words)} words"></i>`).join("")}</div>
@@ -359,7 +361,7 @@ async function renderGoals() {
       <label>Weekly (words)<input type="number" id="gWeek" value="${g.targets.weekly || ""}" min="0" step="250"></label>
       <label>Monthly (words)<input type="number" id="gMonth" value="${g.targets.monthly || ""}" min="0" step="1000"></label>
       <label>Whole novel (words)<input type="number" id="gProj" value="${g.projectTarget || ""}" min="0" step="1000"></label>
-      <label>Deadline<input type="date" id="gDead" value="${g.deadline || ""}"></label>
+      <label>Deadline (optional)<input type="date" id="gDead" value="${g.deadline || ""}" title="Leave empty and Scriptorium estimates one from your targets"></label>
       <button>Save targets</button></form>
     <p class="muted">Give a chapter its own target with a line like <code>% Target: 3600 words</code>.</p>`;
   $("#goalForm").onsubmit = e => { e.preventDefault(); guard(async () => {
@@ -367,6 +369,19 @@ async function renderGoals() {
       monthlyTarget: +$("#gMonth").value || 0, projectTarget: +$("#gProj").value || 0, deadline: $("#gDead").value || "" });
     S.project = await api("GET", "/api/project"); renderProgress(S.project.novelWords); renderGoals();
   }); };
+}
+
+function niceDate(iso) { return new Date(iso + "T12:00").toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" }); }
+function estimateCards(g) {
+  const e = g.estimate, out = [];
+  if (g.deadline && g.neededPerDay != null) {
+    const ok = e?.planRate ? e.planRate >= g.neededPerDay : null;
+    out.push(`<div class="stat"><div class="n">${fmt(g.neededPerDay)}</div><div class="l">words a day to finish by ${niceDate(g.deadline)}${ok === null ? "" : ok ? " · your targets cover it ✔" : " · above your targets"}</div></div>`);
+  }
+  if (e?.planDate) out.push(`<div class="stat"><div class="n" style="font-size:20px">${niceDate(e.planDate)}</div><div class="l">estimated finish if you hit your targets (${fmt(e.planRate)} words a day, ${fmt(e.wordsLeft)} to go)</div></div>`);
+  if (e?.recentDate) out.push(`<div class="stat"><div class="n" style="font-size:20px">${niceDate(e.recentDate)}</div><div class="l">at your pace over the last 2 weeks (${fmt(e.recentRate)} a day)</div></div>`);
+  if (!out.length) out.push(`<div class="stat"><div class="n">—</div><div class="l">set daily, weekly or monthly targets and a novel size to see your finish date</div></div>`);
+  return out.join("");
 }
 
 // header status
@@ -445,6 +460,8 @@ async function finishSprint() {
   const r = await api("POST", "/api/sprints/finish");
   S.sprint = null; tickSprint();
   const s = r.sprint;
+  if (!s) { refreshHud(); return; }
+  if (r.alreadyFinished) { refreshHud(); if (S.view === "sprint") renderSprint(); return; }
   celebrate([{ icon: s.won ? "🏅" : "⏱️", name: s.won ? "Sprint won!" : "Sprint finished", description: `${fmt(s.words)} words in ${s.minutes} minutes${s.goal ? ` (goal ${fmt(s.goal)})` : ""}. +50 XP` }, ...(r.newAchievements || [])]);
   refreshHud(); if (S.view === "sprint") renderSprint();
 }
@@ -467,6 +484,74 @@ async function resumeSprint() {
   try { const g = await api("GET", "/api/goals"); if (g.activeSprint) { S.sprint = { ...g.activeSprint, end: new Date(g.activeSprint.started).getTime() + g.activeSprint.minutes * 60000 }; tickSprint(); } } catch {}
 }
 
+async function renderSettings() { await Promise.all([renderNotify(), renderBackup()]); }
+
+// ------------------------------------------------------------- push notifications
+const b64ToBytes = s => { const p = "=".repeat((4 - s.length % 4) % 4); const r = atob((s + p).replace(/-/g, "+").replace(/_/g, "/")); return Uint8Array.from(r, c => c.charCodeAt(0)); };
+const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+const standalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone;
+function deviceName() {
+  const u = navigator.userAgent;
+  if (/iPhone/.test(u)) return "iPhone"; if (/iPad/.test(u) || isIOS) return "iPad";
+  if (/Android/.test(u)) return /Mobile/.test(u) ? "Android phone" : "Android tablet";
+  if (/Mac/.test(u)) return "Mac"; if (/Windows/.test(u)) return "Windows PC"; if (/Linux/.test(u)) return "Linux PC";
+  return "Device";
+}
+async function swReg() { if (!("serviceWorker" in navigator)) return null; return navigator.serviceWorker.register("/sw.js", { scope: "/" }); }
+async function currentSub() { const r = await swReg(); return r && r.pushManager ? r.pushManager.getSubscription() : null; }
+async function renderNotify() {
+  const box = $("#notify");
+  const info = await api("GET", "/api/push"), s = info.settings;
+  const supported = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+  const sub = supported ? await currentSub() : null;
+  const here = sub && info.devices.some(d => d.endpoint === sub.endpoint);
+  let status;
+  if (!window.isSecureContext) status = `<p class="nudge">Notifications need the secure address. Open Scriptorium at <b>https://…ts.net</b> instead of http.</p>`;
+  else if (isIOS && !standalone) status = `<p class="nudge">On iPhone and iPad, add Scriptorium to your Home Screen first: tap <b>Share</b> → <b>Add to Home Screen</b>, open it from the new icon, then come back here.</p>`;
+  else if (!supported) status = `<p class="nudge">This browser doesn't support notifications.</p>`;
+  else if (Notification.permission === "denied") status = `<p class="nudge">Notifications are blocked for Scriptorium in this browser's settings. Allow them there, then reload.</p>`;
+  else status = here ? `<p>✔ This device (${esc(deviceName())}) gets notifications. <button id="nOff">Turn off here</button> <button id="nTest">Send a test</button></p>`
+                     : `<p><button id="nOn" style="font-size:15px;padding:8px 16px">Turn on notifications for this device</button></p>`;
+  const t = (k, label) => `<label><input type="checkbox" data-k="${k}" ${s[k] ? "checked" : ""}> ${label}</label>`;
+  const tm = (k) => `<input type="time" data-k="${k}" value="${esc(s[k])}">`;
+  box.innerHTML = `${status}
+    <h3>Devices</h3>${info.devices.length ? info.devices.map(d => `<div class="todo"><span class="tt">${esc(d.name)}${sub && d.endpoint === sub.endpoint ? " (this one)" : ""} <span class="muted">· added ${esc(d.added || "")}</span></span><button data-ep="${esc(d.endpoint)}">Remove</button></div>`).join("") : "<p class='muted'>None yet.</p>"}
+    <h3>What to send</h3>
+    <div class="nopts">
+      <div class="row">${t("reminder", "Reminder if I'm behind today, at")} ${tm("reminderTime")}</div>
+      <div class="row">${t("streakWarning", "Warning before my streak ends, at")} ${tm("streakTime")}</div>
+      <div class="row">${t("weekly", "Weekly summary on")} <select data-k="weeklyDay">${["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"].map((d, i) => `<option value="${i}" ${+s.weeklyDay === i ? "selected" : ""}>${d}</option>`).join("")}</select> at ${tm("weeklyTime")}</div>
+      ${t("goalReached", "Daily, weekly and monthly goal reached")}
+      ${t("achievements", "New achievements")}
+      ${t("levelUp", "Level ups")}
+      ${t("sprintEnd", "Sprint finished (even if the app is closed)")}
+      ${t("backupFailed", "Backup failed")}
+    </div><p class="muted" id="nMsg"></p>`;
+  $$("[data-k]", box).forEach(el => el.onchange = () => guard(async () => {
+    const v = el.type === "checkbox" ? el.checked : el.tagName === "SELECT" ? +el.value : el.value;
+    await api("PUT", "/api/push", { [el.dataset.k]: v }); $("#nMsg").textContent = "Saved";
+  }));
+  $$("[data-ep]", box).forEach(b => b.onclick = () => guard(async () => {
+    await api("POST", "/api/push/unsubscribe", { endpoint: b.dataset.ep });
+    if (sub && sub.endpoint === b.dataset.ep) await sub.unsubscribe();
+    renderNotify();
+  }));
+  $("#nOn") && ($("#nOn").onclick = () => guard(async () => {
+    const perm = await Notification.requestPermission();
+    if (perm !== "granted") { renderNotify(); return; }
+    const reg = await swReg(); await navigator.serviceWorker.ready;
+    const { key } = await api("GET", "/api/push/key");
+    let s2 = await reg.pushManager.getSubscription();
+    if (s2) await s2.unsubscribe();
+    s2 = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(key) });
+    await api("POST", "/api/push/subscribe", { subscription: s2.toJSON(), name: deviceName() });
+    await api("POST", "/api/push/test");
+    renderNotify();
+  }));
+  $("#nOff") && ($("#nOff").onclick = () => guard(async () => { await api("POST", "/api/push/unsubscribe", { endpoint: sub.endpoint }); await sub.unsubscribe(); renderNotify(); }));
+  $("#nTest") && ($("#nTest").onclick = () => guard(async () => { const r = await api("POST", "/api/push/test"); $("#nMsg").textContent = r.errors?.length ? "Problem: " + r.errors.join("; ") : `Sent to ${r.sent} device(s).`; }));
+}
+
 async function renderBackup() {
   const b = await api("GET", "/api/backup");
   const st = b.state;
@@ -486,7 +571,7 @@ setInterval(async () => {
 }, 15000);
 
 function start() {
-  load().then(() => { S.liveWords = S.project.novelWords; refreshHud(); resumeSprint(); }).catch(e => {
+  load().then(() => { S.liveWords = S.project.novelWords; refreshHud(); resumeSprint(); swReg().catch(() => {}); const h = location.hash.slice(1); if (h && document.getElementById("view-" + h)) showView(h); }).catch(e => {
     document.body.innerHTML = `<div style="padding:40px;max-width:640px;font-family:system-ui"><h2>Waiting for the project</h2><p>${esc(e.message)}</p><p style="color:#999">Retrying every 10 seconds…</p></div>`;
     setTimeout(() => location.reload(), 10000);
   });

@@ -13,6 +13,7 @@ You reach it privately over Tailscale from any of your machines. It's never expo
 - **To-dos**: a checklist, plus every `%TODO:` line in your documents.
 - **Goals**: daily, weekly, monthly and whole-novel targets, a deadline pace, streaks, best day, a 6-month heatmap, XP and levels, and 23 achievements to unlock.
 - **Sprint**: timed writing sprints (10–60 minutes) with a word goal and a countdown in the header.
+- **Notifications**: native push notifications on your phone or computer (no extra app). Reminders when you're behind, streak warnings, a weekly summary, goals reached, achievements, sprint endings and failed backups.
 - **Backup**: nightly zip snapshots on the NAS, an optional copy to Google Drive (or any rclone remote), and a "Back up now" button.
 
 Everything it stores is in the project folder. Extra data (to-dos, writing history, deadline) is kept in `meta/scriptorium.json`, which novelWriter ignores.
@@ -60,6 +61,18 @@ From any machine on your tailnet:
 - `http://scriptorium:8080`
 
 On your home network you can also use `http://<nas-ip>:8085`.
+
+## Notifications on your phone
+
+Scriptorium can send notifications like a normal app, through Apple's or Google's own push service, so there's nothing extra to install.
+
+1. Open Scriptorium at its `https://scriptorium.<your-tailnet>.ts.net` address. Notifications only work over https.
+2. **iPhone or iPad:** tap **Share → Add to Home Screen**, then open Scriptorium from the new icon. Apple only allows notifications for web apps opened from the Home Screen.
+   **Android:** in Chrome, use the menu and choose **Add to Home screen** or **Install app**. This is optional on Android, but it makes Scriptorium feel like an app.
+3. Go to **Settings → Notifications** and tap **Turn on notifications for this device**. You should get a test notification straight away.
+4. Choose what you want to be told about, and when.
+
+Repeat step 3 on each device you want notifications on. Your phone needs Tailscale connected to open Scriptorium, but notifications arrive even when it isn't connected. The NAS needs normal internet access to send them.
 
 ## Backing up to Google Drive
 

@@ -2,9 +2,17 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Scriptorium</title>
 <link rel="stylesheet" href="/static/style.css">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
+<link rel="icon" href="/static/icon-192.png">
+<meta name="theme-color" content="#24262b">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Scriptorium">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 </head>
 <body>
 <header id="top">
@@ -18,7 +26,7 @@
     <button data-view="todos">To-dos</button>
     <button data-view="goals">Goals</button>
     <button data-view="sprint">Sprint</button>
-    <button data-view="backup">Backup</button>
+    <button data-view="settings">Settings</button>
   </nav>
   <div id="hud">
     <span id="hudStreak" title="Writing streak">🔥 0</span>
@@ -31,6 +39,7 @@
     <span id="progText"></span>
   </div>
 </header>
+<div id="wpBanner" hidden></div>
 <div id="roBanner" hidden>The project is open in the novelWriter desktop app, so it's read-only here. Close it on your computer to edit.</div>
 <main>
   <aside id="side">
@@ -86,7 +95,9 @@
   </section>
   <section id="view-goals" class="view"><h2>Goals</h2><div id="goals"></div></section>
   <section id="view-sprint" class="view"><h2>Writing sprint</h2><div id="sprint"></div></section>
-  <section id="view-backup" class="view"><h2>Backup</h2><div id="backup"></div></section>
+  <section id="view-settings" class="view">
+    <h2>Notifications</h2><div id="notify"></div>
+    <h2 style="margin-top:34px">Backup</h2><div id="backup"></div></section>
 </main>
 
 <dialog id="dlg"><form method="dialog" id="dlgForm"><h3 id="dlgTitle"></h3><div id="dlgBody"></div>

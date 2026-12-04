@@ -18,6 +18,7 @@ class Backups:
         self.remote = remote or None
         self.keep = keep
         self.at = at
+        self.on_fail = None
         self.state = {"last": None, "ok": None, "message": "No backup run yet", "running": False}
         self._lock = threading.Lock()
 
@@ -56,6 +57,7 @@ class Backups:
             raise RuntimeError("rclone is not installed in the container")
         cmd = ["rclone", "sync", self.project_dir, self.remote,
                "--exclude", ".tmp_*", "--exclude", "nwProject.lock",
+               "--exclude", "meta/scriptorium-push.json",
                "--backup-dir", self.remote.rstrip("/") + "_old/" + datetime.now().strftime("%Y-%m-%d_%H%M%S")]
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
         if r.returncode != 0:
@@ -74,6 +76,11 @@ class Backups:
             self.state.update(ok=True, message="; ".join(msgs))
         except Exception as e:  # noqa: BLE001
             self.state.update(ok=False, message=str(e))
+            if self.on_fail:
+                try:
+                    self.on_fail(str(e))
+                except Exception:  # noqa: BLE001
+                    pass
         finally:
             self.state["last"] = datetime.now().strftime("%Y-%m-%d %H:%M")
             self.state["running"] = False
