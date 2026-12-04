@@ -49,7 +49,36 @@ main{display:flex;height:calc(100% - 48px)}
 #edHead{display:flex;align-items:center;gap:10px;padding:10px 20px;border-bottom:1px solid var(--line)}
 #docTitle{background:none;border:none;font-family:var(--serif);font-size:18px;flex:1;padding:0}
 #saveState{color:var(--muted);font-size:12px}
-#editor{flex:1;resize:none;border:none;border-radius:0;background:var(--paper);font-family:var(--serif);font-size:18px;line-height:1.7;padding:30px max(28px, calc((100% - 760px)/2));outline:none}
+#edWrap{flex:1;position:relative;min-height:0;background:var(--paper)}
+#editor,#edHl{position:absolute;inset:0;margin:0;box-sizing:border-box;border:none;border-radius:0;font-family:var(--serif);font-size:18px;line-height:1.7;letter-spacing:normal;word-spacing:normal;tab-size:4;
+  padding:30px max(28px, calc((100% - 760px)/2));white-space:pre-wrap;overflow-wrap:break-word;word-break:normal;overflow-y:scroll;overflow-x:hidden}
+#editor{resize:none;background:transparent;outline:none;z-index:1;color:var(--text);caret-color:var(--text)}
+#edHl{color:var(--text);pointer-events:none;z-index:0;scrollbar-color:transparent transparent}
+#edWrap.hl #editor{color:transparent}
+#edWrap.hl #editor::selection{background:#d9a55b55;color:transparent}
+#edWrap:not(.hl) #edHl{visibility:hidden}
+#edHl .mk{color:#6c6a64}
+#edHl .b{color:#fff;text-shadow:.35px 0 0 #fff,-.35px 0 0 #fff}
+#edHl .i{color:#c7d3ea}
+#edHl .s{text-decoration:line-through;color:var(--muted)}
+#edHl .hd{color:var(--accent);text-shadow:.4px 0 0 var(--accent),-.4px 0 0 var(--accent)}
+#edHl .cm{color:#77756e}
+#edHl .syn{color:#a6a39a}
+#edHl .syn .k,#edHl .xtodo .k{color:var(--accent2)}
+#edHl .xtodo{color:#e0a46a}
+#edHl .kw .k{color:var(--accent2)}
+#edHl .kw .t{color:#9fc7ba}
+#edHl .kw .t.miss{color:var(--danger);text-decoration:underline wavy}
+#edHl .code{color:#8f8a7e}
+#fmtBar{display:flex;gap:4px;padding:6px 12px;border-bottom:1px solid var(--line);overflow-x:auto;scrollbar-width:none;background:var(--panel);flex:none}
+#fmtBar::-webkit-scrollbar{display:none}
+#fmtBar button{padding:3px 9px;font-size:13px;white-space:nowrap;flex:none}
+#fmtBar button.on{border-color:var(--accent);color:var(--accent)}
+#fmtBar .sep{width:1px;background:var(--line);margin:2px 4px;flex:none}
+#tagMenu{position:fixed;z-index:40;background:var(--panel);border:1px solid var(--line);border-radius:10px;box-shadow:0 10px 30px #000a;padding:8px;max-height:60vh;overflow:auto;min-width:220px}
+#tagMenu h5{margin:8px 4px 4px;font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
+#tagMenu .chip{margin:3px}
+body.focus #fmtBar{display:none}
 #edFoot{display:flex;gap:18px;padding:6px 20px;font-size:12px;color:var(--muted);border-top:1px solid var(--line)}
 #edFoot .hint{margin-left:auto}
 #info{width:290px;background:var(--panel);border-left:1px solid var(--line);overflow:auto;padding:4px 16px 30px}
@@ -112,7 +141,7 @@ dialog menu{display:flex;justify-content:flex-end;gap:8px;padding:0;margin:16px 
   #side{position:absolute;z-index:5;height:calc(100% - 48px)}
   #progress{display:none}
   .view{padding:16px}
-  #editor{font-size:17px;padding:20px 16px}
+  #editor,#edHl{font-size:17px;padding:20px 16px}
 }
 
 #newChar{font-family:var(--sans);font-size:13px;vertical-align:middle;margin-left:10px}
@@ -218,3 +247,4 @@ body.nogame #hudStreak,body.nogame #hudLevel{display:none !important}
   .stat .n{font-size:20px}
   .ach{grid-template-columns:1fr 1fr}
 }
+#edHl{padding-bottom:70vh}  /* lets the coloured layer always scroll as far as the text box */

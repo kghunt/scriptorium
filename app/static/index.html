@@ -63,7 +63,26 @@
       <span id="saveState"></span>
       <button id="focusBtn" class="icon" title="Focus mode">⤢</button>
     </div>
-    <textarea id="editor" spellcheck="true" placeholder="Pick a document from the tree…" disabled></textarea>
+    <div id="fmtBar" role="toolbar" aria-label="Formatting">
+      <button data-fmt="bold" title="Bold (Ctrl+B)"><b>B</b></button>
+      <button data-fmt="italic" title="Italic (Ctrl+I)"><i>I</i></button>
+      <button data-fmt="strike" title="Strikethrough (Ctrl+D)"><s>S</s></button>
+      <span class="sep"></span>
+      <button data-fmt="h1" title="Part heading (Ctrl+Alt+1)">Part</button>
+      <button data-fmt="h2" title="Chapter heading (Ctrl+Alt+2)">Chapter</button>
+      <button data-fmt="h3" title="Scene heading (Ctrl+Alt+3)">Scene</button>
+      <button data-fmt="h2u" title="Unnumbered chapter (prologue, epilogue)">Unnumbered</button>
+      <span class="sep"></span>
+      <button data-fmt="synopsis" title="Synopsis line">Synopsis</button>
+      <button data-fmt="todo" title="To-do line">To-do</button>
+      <button data-fmt="comment" title="Comment (not part of the book) (Ctrl+/)">Comment</button>
+      <button data-fmt="tag" title="Add a tag: POV, character, location…">@ Tag</button>
+      <button data-fmt="target" title="Word target for this chapter">Target</button>
+      <span class="sep"></span>
+      <button data-fmt="hl" title="Turn markup highlighting on or off" id="hlBtn">Aa</button>
+    </div>
+    <div id="edWrap"><pre id="edHl" aria-hidden="true"></pre><textarea id="editor" spellcheck="true" placeholder="Pick a document from the tree…" disabled></textarea></div>
+    <div id="tagMenu" hidden></div>
     <div id="edFoot"><span id="docWords"></span><span id="docTarget"></span><span class="hint">Ctrl+S saves · it also saves automatically</span></div>
   </section>
   <aside id="info" class="view-write-only">

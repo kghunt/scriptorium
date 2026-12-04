@@ -7,7 +7,7 @@ You reach it privately over Tailscale from any of your machines. It's never expo
 ## What it does
 
 - **Projects**: switch between projects, or create a new one, from the project name at the top left. Targets, game features and notifications are set separately for each project, and you can turn game features or notifications off for any project.
-- **Write**: the project tree, an editor with autosave, word counts, synopsis, tags and references.
+- **Write**: the project tree, an editor with autosave, a formatting toolbar (bold, italic, headings, synopsis, to-do, comments, tag picker, chapter target) with keyboard shortcuts, highlighting of novelWriter markup as you type, word counts, synopsis, tags and references.
 - **Outline**: every chapter with its synopsis, POV, word count against its target, and to-dos.
 - **Characters**: character sheets with fields (role, appearance, backstory, arc…) and the chapters each character appears in.
 - **Timeline**: Timeline notes (`@tag: Year1`) as columns, with chapters placed by `@time: Year1`.

@@ -146,7 +146,7 @@ if (narrow()) setSide(false);
 
 // ------------------------------------------------------------- editor
 const ed = $("#editor");
-function closeDoc() { S.doc = null; ed.value = ""; ed.disabled = true; $("#docTitle").value = ""; renderInfo(); }
+function closeDoc() { S.doc = null; ed.value = ""; ed.disabled = true; $("#docTitle").value = ""; renderInfo(); renderHl?.(); }
 async function openDoc(h, line) {
   const d = await api("GET", "/api/docs/" + h);
   S.doc = d; S.dirty = false;
@@ -158,13 +158,155 @@ async function openDoc(h, line) {
     ed.focus(); ed.setSelectionRange(pos, pos);
     ed.scrollTop = Math.max(0, (line - 5) * 30);
   } else { ed.scrollTop = 0; }
+  renderHl();
   S.docBase = countWords(d.text); S.novelBase = S.liveWords ?? S.project.novelWords;
   renderInfo(); updateCount();
 }
+// ------------------------------------------------------------- markup highlighting
+// A coloured copy of the text sits behind the (transparent) text box, so typing,
+// spell-check and mobile keyboards keep working as normal. Nothing changes width,
+// so the caret always lines up.
+const hl = $("#edHl"), edWrap = $("#edWrap");
+function hlInline(s) {
+  return s
+    .replace(/(\*\*)(?=\S)(.+?)(?<=\S)(\*\*)/g, '<span class="mk">$1</span><span class="b">$2</span><span class="mk">$3</span>')
+    .replace(/(^|[^\w*])(_)(?=\S)([^_\n]+?)(?<=\S)(_)(?!\w)/g, '$1<span class="mk">$2</span><span class="i">$3</span><span class="mk">$4</span>')
+    .replace(/(~~)(?=\S)(.+?)(?<=\S)(~~)/g, '<span class="mk">$1</span><span class="s">$2</span><span class="mk">$3</span>')
+    .replace(/(\[(?:\/?[bisu]|br|newpage|new page|vspace(?::\d+)?|field:[^\]]*|footnote:[^\]]*)\])/gi, '<span class="code">$1</span>')
+    .replace(/^(&gt;&gt;)|(&lt;&lt;)$/g, m => `<span class="mk">${m}</span>`);
+}
+function hlLine(raw) {
+  const s = esc(raw);
+  let m;
+  if ((m = s.match(/^(#{1,4}!?)(\s.*|)$/))) return `<span class="hd"><span class="mk">${m[1]}</span>${m[2]}</span>`;
+  if ((m = s.match(/^(%\s*(?:synopsis|short)\s*:)(.*)$/i))) return `<span class="syn"><span class="k">${m[1]}</span>${m[2]}</span>`;
+  if ((m = s.match(/^(%\s*todo\s*:?)(.*)$/i))) return `<span class="xtodo"><span class="k">${m[1]}</span>${m[2]}</span>`;
+  if (s.startsWith("%")) return `<span class="cm">${s}</span>`;
+  if ((m = s.match(/^(@\w+)(\s*:)(.*)$/))) {
+    const isTag = m[1].toLowerCase() === "@tag";
+    const vals = m[3].split(",").map(v => {
+      const name = v.trim().split("|")[0].trim();
+      const miss = !isTag && name && S.index && !S.index.tags[name.toLowerCase()];
+      return name ? v.replace(esc(name), `<span class="t${miss ? " miss" : ""}">${esc(name)}</span>`) : v;
+    }).join(",");
+    return `<span class="kw"><span class="k">${m[1]}</span>${m[2]}${vals}</span>`;
+  }
+  return hlInline(s);
+}
+let hlFrame;
+function renderHl() {
+  cancelAnimationFrame(hlFrame);
+  hlFrame = requestAnimationFrame(() => {
+    hl.innerHTML = ed.value.split("\n").map(hlLine).join("\n") + "\n​";
+    hl.scrollTop = ed.scrollTop;
+  });
+}
+ed.addEventListener("scroll", () => { hl.scrollTop = ed.scrollTop; });
+new ResizeObserver(() => { hl.scrollTop = ed.scrollTop; }).observe(ed);
+function setHl(on) {
+  edWrap.classList.toggle("hl", on); $("#hlBtn").classList.toggle("on", on);
+  localStorage.setItem("sc_hl", on ? "1" : "0"); if (on) renderHl();
+}
+setHl(localStorage.getItem("sc_hl") !== "0");
+
+// ------------------------------------------------------------- formatting toolbar
+function edit(start, end, text, selStart, selEnd) {
+  // replace a range in a way the browser's undo (Ctrl+Z) remembers
+  ed.focus(); ed.setSelectionRange(start, end);
+  if (!document.execCommand || !document.execCommand("insertText", false, text)) {
+    ed.setRangeText(text, start, end, "end"); ed.dispatchEvent(new Event("input"));
+  }
+  if (selStart != null) ed.setSelectionRange(selStart, selEnd ?? selStart);
+}
+function wrap(mark) {
+  const a = ed.selectionStart, b = ed.selectionEnd, v = ed.value, sel = v.slice(a, b), n = mark.length;
+  if (sel.startsWith(mark) && sel.endsWith(mark) && sel.length >= 2 * n)           // selection includes the marks: remove
+    return edit(a, b, sel.slice(n, -n), a, b - 2 * n);
+  if (v.slice(a - n, a) === mark && v.slice(b, b + n) === mark)                     // marks just outside: remove
+    return edit(a - n, b + n, sel, a - n, b - n);
+  edit(a, b, mark + sel + mark, a + n, b + n);
+}
+function lineBounds(pos) {
+  const v = ed.value, s = v.lastIndexOf("\n", pos - 1) + 1, e = v.indexOf("\n", pos);
+  return [s, e < 0 ? v.length : e];
+}
+const PREFIX = /^(#{1,4}!?\s*|%\s*(?:synopsis|short)\s*:\s*|%\s*todo\s*:?\s*|%\s*)/i;
+function setLinePrefix(prefix) {
+  const [s, e] = lineBounds(ed.selectionStart), line = ed.value.slice(s, e);
+  const cur = (line.match(PREFIX) || [""])[0], body = line.slice(cur.length);
+  const next = cur.trim().toLowerCase() === prefix.trim().toLowerCase() ? "" : prefix;   // same again = remove
+  edit(s, e, next + body, s + next.length + body.length);
+}
+function insertLine(text, cursorOffset) {
+  const [s, e] = lineBounds(ed.selectionStart), line = ed.value.slice(s, e);
+  if (!line.trim()) return edit(s, e, text, s + (cursorOffset ?? text.length));
+  edit(e, e, "\n" + text, e + 1 + (cursorOffset ?? text.length));
+}
+const FMT = {
+  bold: () => wrap("**"), italic: () => wrap("_"), strike: () => wrap("~~"),
+  h1: () => setLinePrefix("# "), h2: () => setLinePrefix("## "), h3: () => setLinePrefix("### "), h2u: () => setLinePrefix("##! "),
+  synopsis: () => { const m = ed.value.match(/^%\s*synopsis\s*:.*$/im); if (m) { const i = ed.value.indexOf(m[0]) + m[0].length; ed.focus(); ed.setSelectionRange(i, i); } else insertLine("%Synopsis: "); },
+  todo: () => insertLine("%TODO: "),
+  comment: () => setLinePrefix("% "),
+  target: () => { const m = ed.value.match(/^%\s*target\s*:.*$/im); if (m) { const i = ed.value.indexOf(m[0]); ed.focus(); ed.setSelectionRange(i, i + m[0].length); } else insertLine("% Target: 3600 words", 10); },
+  tag: () => openTagMenu(),
+  hl: () => setHl(!edWrap.classList.contains("hl")),
+};
+$("#fmtBar").addEventListener("mousedown", e => { if (e.target.closest("button")) e.preventDefault(); }); // keep the selection
+$("#fmtBar").addEventListener("click", e => {
+  const b = e.target.closest("[data-fmt]"); if (!b) return;
+  if (b.dataset.fmt !== "hl" && (!S.doc || ed.readOnly)) return;
+  FMT[b.dataset.fmt]();
+});
+ed.addEventListener("keydown", e => {
+  if (!(e.ctrlKey || e.metaKey) || ed.readOnly) return;
+  const k = e.key.toLowerCase();
+  const map = e.altKey ? { "1": "h1", "2": "h2", "3": "h3" } : { b: "bold", i: "italic", d: "strike", "/": "comment" };
+  const f = map[k]; if (f) { e.preventDefault(); FMT[f](); }
+});
+
+// tag picker: pick a keyword, then one of your tags; adds to that keyword's line or makes a new one
+const KW = [["@pov", "POV", "CHARACTER"], ["@focus", "Focus", "CHARACTER"], ["@char", "Characters", "CHARACTER"], ["@plot", "Plot", "PLOT"],
+            ["@location", "Location", "WORLD"], ["@object", "Object", "OBJECT"], ["@time", "Timeline", "TIMELINE"], ["@entity", "Organisation", "ENTITY"]];
+function openTagMenu() {
+  const m = $("#tagMenu"), tags = Object.values(S.index.tags);
+  const isNote = S.index.docs[S.doc.handle]?.layout === "NOTE";
+  m.innerHTML = (isNote ? `<h5>This note</h5><span class="chip" data-kw="@tag" data-t="">@tag: (name this note)</span>` : "") +
+    KW.map(([kw, label, cls]) => { const ts = tags.filter(t => t.class === cls); return ts.length ? `<h5>${label} <span class="muted">${kw}</span></h5>${ts.map(t => `<span class="chip" data-kw="${kw}" data-t="${esc(t.tag)}">${esc(t.tag)}</span>`).join("")}` : ""; }).join("") ||
+    `<p class="muted" style="padding:6px">No tags yet. Give a character or plot note a line like <code>@tag: Name</code>.</p>`;
+  const r = $("#fmtBar [data-fmt=tag]").getBoundingClientRect();
+  m.style.left = Math.max(8, Math.min(r.left, innerWidth - 260)) + "px"; m.style.top = (r.bottom + 6) + "px";
+  m.hidden = false;
+}
+document.addEventListener("click", e => {
+  const m = $("#tagMenu"); if (m.hidden) return;
+  const c = e.target.closest("#tagMenu [data-kw]");
+  if (c) { addTag(c.dataset.kw, c.dataset.t); m.hidden = true; return; }
+  if (!e.target.closest("#tagMenu") && !e.target.closest("[data-fmt=tag]")) m.hidden = true;
+});
+function addTag(kw, tag) {
+  const re = new RegExp("^" + kw + "\\s*:(.*)$", "im"), v = ed.value, found = v.match(re);
+  if (found && tag) {
+    const vals = found[1].split(",").map(x => x.trim()).filter(Boolean);
+    if (vals.some(x => x.toLowerCase() === tag.toLowerCase())) return;
+    const i = v.indexOf(found[0]);
+    const line = `${kw}: ${[...vals, tag].join(", ")}`;
+    return edit(i, i + found[0].length, line, i + line.length);
+  }
+  // new keyword line: after the last existing @ line, else after the synopsis/heading at the top
+  const lines = v.split("\n"); let at = -1;
+  lines.forEach((l, n) => { if (/^@\w+\s*:/.test(l)) at = n; });
+  if (at < 0) lines.forEach((l, n) => { if (at < 0 && n < 8 && /^(#|%\s*synopsis)/i.test(l)) at = n; });
+  if (at < 0) at = 0;
+  const pos = lines.slice(0, at + 1).join("\n").length;
+  const text = `\n${kw}: ${tag}`;
+  edit(pos, pos, text, pos + text.length);
+}
+
 let saveTimer;
 ed.addEventListener("input", () => {
   if (!S.doc) return;
-  S.dirty = true; toast("Unsaved…"); updateCount();
+  S.dirty = true; toast("Unsaved…"); updateCount(); if (edWrap.classList.contains("hl")) renderHl();
   clearTimeout(saveTimer); saveTimer = setTimeout(save, 1500);
 });
 document.addEventListener("keydown", e => {
