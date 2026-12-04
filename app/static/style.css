@@ -188,3 +188,11 @@ body.focus main{height:auto}
   #top{padding-top:calc(6px + env(safe-area-inset-top))}
 }
 @media (max-width:900px){#edFoot .hint{display:none}}
+
+#sideClose,#sideShade{display:none}
+@media (max-width:900px){
+  #sideClose{display:inline-block;margin-left:auto;order:99;font-size:20px;padding:0 6px}
+  #side:not(.hide)+* , #side:not(.hide){}
+  #sideShade{position:fixed;inset:0;background:#0008;z-index:19}
+  body.side-open #sideShade{display:block}
+}

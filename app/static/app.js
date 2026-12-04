@@ -80,7 +80,7 @@ async function select(h, line) {
   const n = findNode(h); if (!n) return;
   if (S.dirty) await save();
   S.sel = h; renderTree();
-  if (n.type === "FILE") { showView("write"); await openDoc(h, line); if (narrow()) $("#side").classList.add("hide"); }
+  if (n.type === "FILE") { showView("write"); await openDoc(h, line); if (narrow()) setSide(false); }
 }
 function folderOptions(exclude) {
   const out = [];
@@ -130,9 +130,15 @@ $("#tTrash").onclick = () => guard(async () => {
   if (S.doc?.handle === n.handle) closeDoc();
   await load();
 });
-$("#menuBtn").onclick = () => $("#side").classList.toggle("hide");
 const narrow = () => matchMedia("(max-width:900px)").matches;
-if (narrow()) $("#side").classList.add("hide");
+function setSide(open) {
+  $("#side").classList.toggle("hide", !open);
+  document.body.classList.toggle("side-open", open && narrow());
+}
+$("#menuBtn").onclick = () => setSide($("#side").classList.contains("hide"));
+$("#sideClose").onclick = () => setSide(false);
+$("#sideShade").onclick = () => setSide(false);
+if (narrow()) setSide(false);
 
 // ------------------------------------------------------------- editor
 const ed = $("#editor");
