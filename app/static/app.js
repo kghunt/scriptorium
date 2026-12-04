@@ -135,6 +135,28 @@ $("#tTrash").onclick = () => guard(async () => {
   await load();
 });
 const narrow = () => matchMedia("(max-width:900px)").matches;
+
+// Phones: when the on-screen keyboard opens, shrink the app to the visible area,
+// and move the formatting bar to sit just above the keyboard.
+function keyboardAware() {
+  const vv = window.visualViewport; if (!vv) return;
+  let full = Math.max(innerHeight, vv.height);
+  const fit = () => {
+    if (!narrow()) { document.body.classList.remove("vv", "kb"); return; }
+    full = Math.max(full, innerHeight);
+    document.body.classList.add("vv");
+    document.documentElement.style.setProperty("--vvh", vv.height + "px");
+    document.documentElement.style.setProperty("--vvtop", vv.offsetTop + "px");
+    const kb = vv.height < full * 0.78 && document.activeElement === ed;
+    document.body.classList.toggle("kb", kb);
+    if (kb) requestAnimationFrame(() => { hl.scrollTop = ed.scrollTop; });
+  };
+  vv.addEventListener("resize", fit); vv.addEventListener("scroll", fit);
+  addEventListener("orientationchange", () => { full = 0; setTimeout(fit, 300); });
+  ed.addEventListener("focus", () => setTimeout(fit, 350));
+  ed.addEventListener("blur", () => setTimeout(fit, 100));
+  fit();
+}
 function setSide(open) {
   $("#side").classList.toggle("hide", !open);
   document.body.classList.toggle("side-open", open && narrow());
@@ -208,6 +230,7 @@ function setHl(on) {
   localStorage.setItem("sc_hl", on ? "1" : "0"); if (on) renderHl();
 }
 setHl(localStorage.getItem("sc_hl") !== "0");
+keyboardAware();
 
 // ------------------------------------------------------------- formatting toolbar
 function edit(start, end, text, selStart, selEnd) {

@@ -248,3 +248,13 @@ body.nogame #hudStreak,body.nogame #hudLevel{display:none !important}
   .ach{grid-template-columns:1fr 1fr}
 }
 #edHl{padding-bottom:70vh}  /* lets the coloured layer always scroll as far as the text box */
+
+/* phones: keep the app inside the visible area when the keyboard is open */
+@media (max-width:900px){
+  html,body{overflow:hidden;overscroll-behavior:none}
+  body.vv{position:fixed;left:0;right:0;top:0;height:var(--vvh,100%);transform:translateY(var(--vvtop,0px))}
+  body.kb #top,body.kb #edFoot,body.kb #edHead,body.kb #roBanner,body.kb #wpBanner{display:none}
+  body.kb #fmtBar{order:3;border-bottom:none;border-top:1px solid var(--line);padding:6px 8px calc(6px + env(safe-area-inset-bottom))}
+  body.kb #edWrap{order:2}
+  body.kb #editor,body.kb #edHl{padding-top:14px}
+}
