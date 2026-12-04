@@ -94,6 +94,6 @@ The off-site copy is a mirror of the project. Older versions of changed files ar
 
 - **"Couldn't load the project"**: the project path in `docker-compose.yml` is wrong. It must be the folder that contains `nwProject.nwx`.
 - **Read-only banner that won't go away**: the desktop app is open, or crashed and left `nwProject.lock` behind. Opening and closing novelWriter clears it.
-- **Can't save, permission denied**: check `PUID`/`PGID` in `docker-compose.yml`.
+- **Can't save, permission denied**: check `PUID`/`PGID` in `docker-compose.yml`. On start, Scriptorium hands any root-owned folders (ones Docker created) back to that user, and logs a warning if it still can't write (`sudo docker logs scriptorium`). As a last resort, set `RUN_AS_ROOT: "true"`.
 - **Tailscale doesn't connect**: check the logs with `sudo docker logs scriptorium-tailscale`. Auth keys expire, so if the first start was late, make a new key, delete the contents of `tailscale/state`, and start it again.
 - **To add a password**: set `APP_PASSWORD` in `docker-compose.yml`.
