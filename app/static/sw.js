@@ -8,7 +8,7 @@ self.addEventListener("push", event => {
   event.waitUntil(self.registration.showNotification(d.title || "Scriptorium", {
     body: d.body || "",
     icon: "/static/icon-192.png",
-    badge: "/static/badge-96.png",
+    badge: "/static/badge-96.png?v=2",
     tag: d.tag || "scriptorium",
     data: { url: d.url || "/" },
   }));
