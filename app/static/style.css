@@ -201,3 +201,20 @@ body.focus main{height:auto}
 #projName:hover{color:var(--accent)}
 .card.cur{border-color:var(--accent)}
 body.nogame #hudStreak,body.nogame #hudLevel{display:none !important}
+
+.olpart{font-family:var(--serif);font-size:18px;text-transform:none;letter-spacing:0;color:var(--accent);margin:24px 0 10px;font-weight:500}
+.olpart a{color:var(--accent)}
+.olpart .muted{font-family:var(--sans);font-size:12px}
+.olcard p{-webkit-line-clamp:5}
+.olfoot{display:flex;justify-content:space-between;font-size:12px;color:var(--muted);margin-top:10px}
+.olcard .bar{margin-top:6px}
+@media (max-width:900px){.cards{grid-template-columns:1fr}}
+@media (max-width:900px){
+  .goalcards{grid-template-columns:1fr 1fr;gap:10px}
+  .gcard{flex-direction:column;align-items:flex-start;gap:8px;padding:12px}
+  .gcard .big{width:52px;height:52px}
+  .gcard .n{font-size:20px}
+  .stats{grid-template-columns:1fr 1fr;gap:10px}
+  .stat .n{font-size:20px}
+  .ach{grid-template-columns:1fr 1fr}
+}

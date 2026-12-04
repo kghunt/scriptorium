@@ -253,13 +253,31 @@ async function showView(v) {
 
 async function renderOutline() {
   const rows = await api("GET", "/api/outline");
-  $("#outline").innerHTML = `<table><tr><th>Chapter</th><th>Synopsis</th><th>POV</th><th>Words</th><th>To-dos</th></tr>${rows.map(r => {
-    if (r.level === 1) return `<tr class="lvl1"><td colspan="5"><a data-open="${r.handle}">${esc(r.title)}</a></td></tr>`;
-    const pct = r.target ? Math.min(100, r.words / r.target * 100) : 0;
-    return `<tr><td><a data-open="${r.handle}">${esc(r.name)}</a></td><td class="syn">${esc(r.synopsis) || "<span class='muted'>—</span>"}</td>
-      <td>${(r.refs["@pov"] || []).map(p => tagChip(p)).join("")}</td>
-      <td>${fmt(r.words)}${r.target ? ` / ${fmt(r.target)}<div class="bar"><div style="width:${pct}%"></div></div>` : ""}</td><td>${r.todos || ""}</td></tr>`;
-  }).join("")}</table>`;
+  const asTable = localStorage.getItem("sc_outline") === "table" && !narrow();
+  const toggle = narrow() ? "" : `<div class="row" style="justify-content:flex-end;margin:-6px 0 10px"><button id="olToggle">${asTable ? "Card view" : "Table view"}</button></div>`;
+  const words = r => `${fmt(r.words)}${r.target ? ` / ${fmt(r.target)}` : ""} words`;
+  const bar = r => r.target ? `<div class="bar"><div style="width:${pct(r.words, r.target)}%"></div></div>` : "";
+  if (asTable) {
+    $("#outline").innerHTML = toggle + `<table><tr><th>Chapter</th><th>Synopsis</th><th>POV</th><th>Words</th><th>To-dos</th></tr>${rows.map(r => {
+      if (r.level === 1) return `<tr class="lvl1"><td colspan="5"><a data-open="${r.handle}">${esc(r.title)}</a></td></tr>`;
+      return `<tr><td><a data-open="${r.handle}">${esc(r.name)}</a></td><td class="syn">${esc(r.synopsis) || "<span class='muted'>—</span>"}</td>
+        <td>${(r.refs["@pov"] || []).map(p => tagChip(p)).join("")}</td><td>${words(r)}${bar(r)}</td><td>${r.todos || ""}</td></tr>`;
+    }).join("")}</table>`;
+  } else {
+    // group chapters under their part headings, as cards like the Characters page
+    const groups = []; let cur = { title: null, items: [] };
+    rows.forEach(r => { if (r.level === 1) { if (cur.title || cur.items.length) groups.push(cur); cur = { title: r.title, handle: r.handle, items: [] }; } else cur.items.push(r); });
+    groups.push(cur);
+    $("#outline").innerHTML = toggle + groups.filter(g => g.title || g.items.length).map(g => `
+      ${g.title ? `<h3 class="olpart"><a data-open="${g.handle}">${esc(g.title)}</a> <span class="muted">· ${g.items.length} chapters · ${fmt(g.items.reduce((a, r) => a + r.words, 0))} words</span></h3>` : ""}
+      <div class="cards">${g.items.map(r => `<div class="card olcard" data-open="${r.handle}">
+        <h4>${esc(r.title || r.name)}</h4>
+        <div class="tag">${[...(r.refs["@pov"] || []).map(p => "POV " + esc(p)), ...(r.refs["@time"] || []).map(esc)].join(" · ") || "&nbsp;"}</div>
+        <p>${esc(r.synopsis) || "<span class='muted'>No synopsis yet</span>"}</p>
+        <div class="olfoot"><span>${words(r)}</span>${r.todos ? `<span>☑ ${r.todos} to-do${r.todos > 1 ? "s" : ""}</span>` : ""}</div>${bar(r)}
+      </div>`).join("")}</div>`).join("");
+  }
+  $("#olToggle") && ($("#olToggle").onclick = () => { localStorage.setItem("sc_outline", asTable ? "cards" : "table"); renderOutline(); });
 }
 
 const CHAR_FIELDS = ["Summary", "Role", "Appearance", "Personality", "Backstory", "Motivation", "Arc", "Relationships", "Notes"];
