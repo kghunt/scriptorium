@@ -1,0 +1,49 @@
+# Scriptorium for UGREEN NAS (UGOS Docker > Project).
+# Edit the four lines marked CHANGE ME, then deploy.
+# This file needs no .env file and no image build: it uses stock images and
+# runs the app from the app folder next to this file.
+
+services:
+  tailscale:
+    image: tailscale/tailscale:latest
+    container_name: scriptorium-tailscale
+    hostname: scriptorium
+    environment:
+      TS_AUTHKEY: "tskey-auth-CHANGE-ME"            # CHANGE ME: Tailscale auth key
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_USERSPACE: "true"
+      TS_SERVE_CONFIG: /config/serve.json
+    volumes:
+      - /volume1/docker/scriptorium/tailscale/state:/var/lib/tailscale
+      - /volume1/docker/scriptorium/tailscale/serve.json:/config/serve.json:ro
+    ports:
+      - "8085:8080"
+    restart: unless-stopped
+
+  scriptorium:
+    image: python:3.12-slim
+    container_name: scriptorium
+    network_mode: "service:tailscale"
+    depends_on:
+      - tailscale
+    working_dir: /app
+    environment:
+      PUID: "1000"                                  # CHANGE ME: your NAS user ID
+      PGID: "10"                                    # CHANGE ME: your NAS group ID
+      TZ: Europe/London
+      APP_PASSWORD: ""
+      RCLONE_REMOTE: ""
+      RCLONE_CONFIG: /config/rclone/rclone.conf
+      BACKUP_TIME: "02:00"
+      BACKUP_KEEP: "30"
+      PROJECT_DIR: /project
+      BACKUP_DIR: /backups
+      HOME: /tmp
+      PYTHONUNBUFFERED: "1"
+    volumes:
+      - /volume1/docker/scriptorium/app:/app:ro
+      - /volume1/docker/scriptorium/rclone:/config/rclone
+      - "/volume1/quick/My Novel/My Novel:/project"   # CHANGE ME if your path differs
+      - "/volume1/quick/My Novel/Backups:/backups"
+    command: ["sh", "/app/start.sh"]
+    restart: unless-stopped

@@ -1,0 +1,494 @@
+"use strict";
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const fmt = n => (n ?? 0).toLocaleString();
+
+const S = { project: null, index: null, sel: null, doc: null, dirty: false, saving: false, collapsed: new Set(JSON.parse(localStorage.getItem("sc_collapsed") || "[]")), view: "write" };
+const ICONS = { NOVEL:"📖", PLOT:"🧭", CHARACTER:"👤", WORLD:"🗺️", TIMELINE:"⏳", OBJECT:"🔑", ENTITY:"🏛️", CUSTOM:"✳️", ARCHIVE:"🗄️", TRASH:"🗑️" };
+
+async function api(method, path, body) {
+  const r = await fetch(path, { method, headers: body ? {"Content-Type":"application/json"} : {}, body: body ? JSON.stringify(body) : undefined });
+  if (r.status === 401) { location.href = "/login"; throw new Error("login"); }
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.detail || r.statusText);
+  return data;
+}
+function toast(msg) { $("#saveState").textContent = msg; }
+
+// ------------------------------------------------------------- dialogs
+function ask(title, html, focusSel) {
+  return new Promise(res => {
+    const d = $("#dlg"); $("#dlgTitle").textContent = title; $("#dlgBody").innerHTML = html;
+    d.onclose = () => res(d.returnValue === "ok" ? d : null);
+    d.showModal(); const f = focusSel && $(focusSel, d); if (f) { f.focus(); f.select?.(); }
+  });
+}
+async function askText(title, value = "") {
+  const d = await ask(title, `<input id="dlgIn" value="${esc(value)}">`, "#dlgIn");
+  return d ? $("#dlgIn").value.trim() : null;
+}
+
+// ------------------------------------------------------------- load
+async function load() {
+  S.project = await api("GET", "/api/project");
+  S.index = await api("GET", "/api/index");
+  $("#projName").textContent = S.project.name;
+  document.title = S.project.name + " · Scriptorium";
+  $("#roBanner").hidden = !S.project.readOnly;
+  $("#editor").readOnly = S.project.readOnly;
+  renderProgress(S.project.novelWords);
+  renderTree();
+  if (S.view !== "write") showView(S.view);
+}
+function renderProgress(words) {
+  const t = S.project.projectTarget;
+  $("#progFill").style.width = t ? Math.min(100, words / t * 100) + "%" : "0";
+  $("#progText").textContent = t ? `${fmt(words)} / ${fmt(t)} words` : `${fmt(words)} words`;
+}
+
+// ------------------------------------------------------------- tree
+function findNode(h, nodes = S.project.tree) {
+  for (const n of nodes) { if (n.handle === h) return n; const f = findNode(h, n.children); if (f) return f; }
+  return null;
+}
+function rootOf(h) { const n = findNode(h); return n && findNode(n.root); }
+function renderTree() {
+  const out = [];
+  const walk = (nodes, d, cls) => nodes.forEach(n => {
+    const c = cls || n.class, hasKids = n.children.length > 0, col = S.collapsed.has(n.handle);
+    const words = n.type === "FILE" ? (S.index.docs[n.handle]?.words ?? n.words) : "";
+    const icon = n.type === "ROOT" ? ICONS[n.class] : n.type === "FOLDER" ? "📁" : (n.layout === "DOCUMENT" ? "📄" : "📝");
+    out.push(`<div class="node ${n.type === "ROOT" ? "root" : ""} ${S.sel === n.handle ? "sel" : ""} ${n.active === false ? "inactive" : ""}" style="--d:${d}" data-h="${n.handle}">
+      <span class="tw">${hasKids ? (col ? "▶" : "▼") : ""}</span><span class="ic">${icon}</span><span class="nm">${esc(n.name)}</span><span class="wc">${words ? fmt(words) : ""}</span></div>`);
+    if (!col) walk(n.children, d + 1, c);
+  });
+  walk(S.project.tree, 0);
+  $("#tree").innerHTML = out.join("");
+}
+$("#tree").addEventListener("click", e => {
+  const el = e.target.closest(".node"); if (!el) return;
+  const h = el.dataset.h, n = findNode(h);
+  if (e.target.classList.contains("tw") || (n.type !== "FILE" && S.sel === h)) {
+    S.collapsed.has(h) ? S.collapsed.delete(h) : S.collapsed.add(h);
+    localStorage.setItem("sc_collapsed", JSON.stringify([...S.collapsed]));
+  }
+  select(h);
+});
+async function select(h, line) {
+  const n = findNode(h); if (!n) return;
+  if (S.dirty) await save();
+  S.sel = h; renderTree();
+  if (n.type === "FILE") { showView("write"); await openDoc(h, line); }
+}
+function folderOptions(exclude) {
+  const out = [];
+  const walk = (nodes, d) => nodes.forEach(n => {
+    if (n.handle === exclude) return;
+    if (n.type !== "FILE") out.push(`<option value="${n.handle}">${"  ".repeat(d)}${esc(n.name)}</option>`);
+    walk(n.children, d + 1);
+  });
+  walk(S.project.tree, 0); return out.join("");
+}
+function targetFolder() {
+  const n = S.sel && findNode(S.sel);
+  if (!n) return S.project.tree[0].handle;
+  return n.type === "FILE" ? n.parent : n.handle;
+}
+async function guard(fn) { try { await fn(); } catch (e) { alert(e.message); } }
+$("#tNewDoc").onclick = () => guard(async () => {
+  const parent = targetFolder(); const root = rootOf(parent) || findNode(parent);
+  const d = await ask("New document", `<input id="dlgIn" placeholder="Name">${root?.class === "NOVEL" ? `<label style="display:block;margin-top:8px"><input type="checkbox" id="dlgNote"> Make it a note (not part of the manuscript)</label>` : ""}`, "#dlgIn");
+  if (!d || !$("#dlgIn").value.trim()) return;
+  const layout = $("#dlgNote")?.checked ? "NOTE" : null;
+  const r = await api("POST", "/api/items", { parent, name: $("#dlgIn").value.trim(), kind: "FILE", layout });
+  await load(); select(r.handle);
+});
+$("#tNewFolder").onclick = () => guard(async () => {
+  const name = await askText("New folder"); if (!name) return;
+  const r = await api("POST", "/api/items", { parent: targetFolder(), name, kind: "FOLDER" });
+  await load(); select(r.handle);
+});
+$("#tRename").onclick = () => guard(async () => {
+  const n = S.sel && findNode(S.sel); if (!n) return;
+  const name = await askText("Rename", n.name); if (!name) return;
+  await api("PATCH", "/api/items/" + n.handle, { name }); await load();
+  if (S.doc?.handle === n.handle) $("#docTitle").value = name;
+});
+$("#tUp").onclick = () => guard(async () => { if (S.sel) { await api("PATCH", "/api/items/" + S.sel, { direction: "up" }); await load(); } });
+$("#tDown").onclick = () => guard(async () => { if (S.sel) { await api("PATCH", "/api/items/" + S.sel, { direction: "down" }); await load(); } });
+$("#tMove").onclick = () => guard(async () => {
+  if (!S.sel) return;
+  const d = await ask("Move to folder", `<select id="dlgSel">${folderOptions(S.sel)}</select>`, "#dlgSel"); if (!d) return;
+  await api("PATCH", "/api/items/" + S.sel, { parent: $("#dlgSel").value }); await load();
+});
+$("#tTrash").onclick = () => guard(async () => {
+  const n = S.sel && findNode(S.sel); if (!n) return;
+  if (!confirm(`Move "${n.name}" to Trash?`)) return;
+  await api("DELETE", "/api/items/" + n.handle);
+  if (S.doc?.handle === n.handle) closeDoc();
+  await load();
+});
+$("#menuBtn").onclick = () => $("#side").classList.toggle("hide");
+
+// ------------------------------------------------------------- editor
+const ed = $("#editor");
+function closeDoc() { S.doc = null; ed.value = ""; ed.disabled = true; $("#docTitle").value = ""; renderInfo(); }
+async function openDoc(h, line) {
+  const d = await api("GET", "/api/docs/" + h);
+  S.doc = d; S.dirty = false;
+  $("#docTitle").value = findNode(h)?.name || "";
+  ed.disabled = false; ed.value = d.text; ed.readOnly = d.readOnly;
+  toast(d.readOnly ? "Read-only" : "");
+  if (line) {
+    const pos = d.text.split("\n").slice(0, line - 1).join("\n").length + 1;
+    ed.focus(); ed.setSelectionRange(pos, pos);
+    ed.scrollTop = Math.max(0, (line - 5) * 30);
+  } else { ed.scrollTop = 0; }
+  S.docBase = countWords(d.text); S.novelBase = S.liveWords ?? S.project.novelWords;
+  renderInfo(); updateCount();
+}
+let saveTimer;
+ed.addEventListener("input", () => {
+  if (!S.doc) return;
+  S.dirty = true; toast("Unsaved…"); updateCount();
+  clearTimeout(saveTimer); saveTimer = setTimeout(save, 1500);
+});
+document.addEventListener("keydown", e => {
+  if ((e.ctrlKey || e.metaKey) && e.key === "s") { e.preventDefault(); save(); }
+  if (e.key === "Escape" && document.body.classList.contains("focus")) document.body.classList.remove("focus");
+});
+window.addEventListener("beforeunload", e => { if (S.dirty) { save(); e.preventDefault(); } });
+async function save() {
+  if (!S.doc || !S.dirty || S.saving) return;
+  S.saving = true; clearTimeout(saveTimer);
+  const text = ed.value, h = S.doc.handle;
+  try {
+    const r = await api("PUT", "/api/docs/" + h, { text });
+    if (S.doc?.handle === h && ed.value === text) S.dirty = false;
+    toast("Saved " + new Date().toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"}));
+    renderProgress(r.novelWords); S.liveWords = r.novelWords;
+    if (S.doc?.handle === h) { S.docBase = countWords(text); S.novelBase = r.novelWords; }
+    S.index = await api("GET", "/api/index");
+    refreshHud();
+    renderTree(); renderInfo();
+  } catch (e) { toast("Not saved: " + e.message); }
+  finally { S.saving = false; if (S.dirty) saveTimer = setTimeout(save, 1500); }
+}
+function countWords(t) {
+  let n = 0;
+  for (let line of t.split("\n")) {
+    line = line.trim();
+    if (!line || line.startsWith("%") || line.startsWith("@")) continue;
+    line = line.replace(/^#+!?\s*/, "").replace(/\[[^\]]*\]/g, " ").replace(/[*_~=]{1,2}|<<|>>/g, "");
+    n += line.split(/\s+|—|–/).filter(w => /\w/.test(w)).length;
+  }
+  return n;
+}
+function updateCount() {
+  const w = S.doc ? countWords(ed.value) : 0;
+  if (S.doc && S.docBase != null) S.liveWords = S.novelBase + w - S.docBase;
+  $("#docWords").textContent = S.doc ? `${fmt(w)} words` : "";
+  const m = ed.value.match(/^%\s*target\s*:\s*\D*?([\d,]+)/im);
+  const t = m ? parseInt(m[1].replace(/,/g, "")) : null;
+  $("#docTarget").textContent = t ? `target ${fmt(t)} (${Math.round(w / t * 100)}%)` : "";
+  $("#iTargetFill").style.width = t ? Math.min(100, w / t * 100) + "%" : "0";
+  $("#iTarget").textContent = t ? `${fmt(w)} of ${fmt(t)} words` : "No target. Add a line like: % Target: 3600 words";
+}
+$("#focusBtn").onclick = () => document.body.classList.toggle("focus");
+
+// ------------------------------------------------------------- info panel
+function tagChip(name, kw) {
+  const t = S.index.tags[name.toLowerCase()];
+  return `<span class="chip ${t ? "" : "miss"}" ${t ? `data-open="${t.handle}"` : `title="No note has @tag: ${esc(name)}"`}>${kw ? `<span class="k">${esc(kw.slice(1))}</span>` : ""}${esc(name)}</span>`;
+}
+function renderInfo() {
+  const d = S.doc && S.index.docs[S.doc.handle];
+  $("#iSyn").textContent = d?.synopsis || "—";
+  $("#iRefs").innerHTML = d && Object.keys(d.refs).length ? Object.entries(d.refs).map(([k, vs]) => vs.map(v => tagChip(v, k)).join("")).join("") : "—";
+  const used = d ? d.tags.flatMap(t => (S.index.tags[t.toLowerCase()]?.usedIn || [])) : [];
+  $("#iUsed").innerHTML = used.length ? used.map(u => `<div><a data-open="${u.handle}">${esc(u.name)}</a> <span class="muted">${esc(u.keyword.slice(1))}</span></div>`).join("") : (d?.tags.length ? "Not referenced yet" : "—");
+  $("#iTodos").innerHTML = d?.todos.length ? d.todos.map(t => `<div><a data-open="${d.handle}" data-line="${t.line}">${esc(t.text || "(blank)")}</a></div>`).join("") : "—";
+  const groups = {};
+  Object.values(S.index.tags).forEach(t => (groups[t.class] ||= []).push(t));
+  $("#iTags").innerHTML = Object.entries(groups).map(([c, ts]) => `<div style="margin-bottom:6px"><span class="muted">${esc(S.project.labels[c] || c)}:</span> ${ts.map(t => `<span class="chip" data-insert="${esc(t.tag)}">${esc(t.tag)}</span>`).join("")}</div>`).join("") || "<span class='muted'>No tags yet. Add @tag: Name to a character or plot note.</span>";
+}
+document.addEventListener("click", e => {
+  const o = e.target.closest("[data-open]");
+  if (o) { e.preventDefault(); select(o.dataset.open, o.dataset.line ? +o.dataset.line : undefined); return; }
+  const ins = e.target.closest("[data-insert]");
+  if (ins && S.doc && !ed.readOnly) {
+    const s = ed.selectionStart, v = ed.value, txt = ins.dataset.insert;
+    ed.value = v.slice(0, s) + txt + v.slice(ed.selectionEnd);
+    ed.focus(); ed.setSelectionRange(s + txt.length, s + txt.length);
+    ed.dispatchEvent(new Event("input"));
+  }
+});
+
+// ------------------------------------------------------------- views
+$$("#tabs button").forEach(b => b.onclick = () => showView(b.dataset.view));
+async function showView(v) {
+  if (S.dirty) await save();
+  S.view = v;
+  $$("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.view === v));
+  $$(".view").forEach(s => s.classList.toggle("on", s.id === "view-" + v));
+  $("#info").style.display = v === "write" ? "" : "none";
+  const fn = { outline: renderOutline, characters: renderChars, timeline: renderTimeline, todos: renderTodos, goals: renderGoals, sprint: renderSprint, backup: renderBackup }[v];
+  if (fn) guard(fn);
+}
+
+async function renderOutline() {
+  const rows = await api("GET", "/api/outline");
+  $("#outline").innerHTML = `<table><tr><th>Chapter</th><th>Synopsis</th><th>POV</th><th>Words</th><th>To-dos</th></tr>${rows.map(r => {
+    if (r.level === 1) return `<tr class="lvl1"><td colspan="5"><a data-open="${r.handle}">${esc(r.title)}</a></td></tr>`;
+    const pct = r.target ? Math.min(100, r.words / r.target * 100) : 0;
+    return `<tr><td><a data-open="${r.handle}">${esc(r.name)}</a></td><td class="syn">${esc(r.synopsis) || "<span class='muted'>—</span>"}</td>
+      <td>${(r.refs["@pov"] || []).map(p => tagChip(p)).join("")}</td>
+      <td>${fmt(r.words)}${r.target ? ` / ${fmt(r.target)}<div class="bar"><div style="width:${pct}%"></div></div>` : ""}</td><td>${r.todos || ""}</td></tr>`;
+  }).join("")}</table>`;
+}
+
+const CHAR_FIELDS = ["Summary", "Role", "Appearance", "Personality", "Backstory", "Motivation", "Arc", "Relationships", "Notes"];
+async function renderChars() {
+  const cs = await api("GET", "/api/characters");
+  S.chars = cs;
+  $("#chars").innerHTML = `<div class="cards">${cs.map((c, i) => `<div class="card" data-ci="${i}"><h4>${esc(c.name)}</h4><div class="tag">${c.tag ? "@" + esc(c.tag) : "no tag"} · in ${c.appearsIn.length} chapters</div><p>${esc(c.sections.Summary || c.sections.Role || "")}</p></div>`).join("")}</div>` || "<p class='muted'>No character notes yet.</p>";
+  $$(".card", $("#chars")).forEach(el => el.onclick = () => editChar(S.chars[+el.dataset.ci]));
+}
+function editChar(c) {
+  const fields = [...new Set([...CHAR_FIELDS, ...Object.keys(c.sections)])];
+  $("#chars").innerHTML = `<div class="charform">
+    <div class="row"><button id="cBack">← All characters</button><button id="cSave">Save</button><button id="cOpen">Open as text</button><span id="cMsg" class="muted"></span></div>
+    <div class="row"><label style="flex:2">Name<input id="cName" value="${esc(c.name)}"></label><label style="flex:1">Tag (used in @pov/@char)<input id="cTag" value="${esc(c.tag)}"></label></div>
+    ${fields.map(f => `<label>${esc(f)}<textarea data-f="${esc(f)}">${esc(c.sections[f] || "")}</textarea></label>`).join("")}
+    <div><h3>Appears in</h3>${c.appearsIn.map(u => `<a data-open="${u.handle}">${esc(u.name)}</a> <span class="muted">${esc(u.keyword.slice(1))}</span>`).join(" · ") || "<span class='muted'>Not referenced yet</span>"}</div></div>`;
+  $("#cBack").onclick = renderChars;
+  $("#cOpen").onclick = () => select(c.handle);
+  $("#cSave").onclick = () => guard(async () => {
+    const name = $("#cName").value.trim() || "Unnamed", tag = $("#cTag").value.trim().replace(/\s+/g, "");
+    let md = `# ${name}\n\n${tag ? `@tag: ${tag}\n\n` : ""}`;
+    $$("textarea[data-f]").forEach(t => {
+      const v = t.value.trim(); if (!v) return;
+      md += t.dataset.f === "Summary" ? v + "\n\n" : `## ${t.dataset.f}\n\n${v}\n\n`;
+    });
+    await api("PUT", "/api/docs/" + c.handle, { text: md });
+    if (findNode(c.handle)?.name !== name) await api("PATCH", "/api/items/" + c.handle, { name });
+    await load(); $("#cMsg").textContent = "Saved";
+  });
+}
+$("#newChar").onclick = () => guard(async () => {
+  const root = S.project.tree.find(r => r.class === "CHARACTER"); if (!root) return alert("No Characters folder");
+  const name = await askText("New character name"); if (!name) return;
+  const tag = name.replace(/[^\w]/g, "");
+  await api("POST", "/api/items", { parent: root.handle, name, kind: "FILE" });
+  await load(); const cs = await api("GET", "/api/characters");
+  const c = cs.find(x => x.name === name); if (c) { c.tag = c.tag || tag; editChar(c); }
+});
+
+async function renderTimeline() {
+  const t = await api("GET", "/api/timeline");
+  $("#timeline").innerHTML = (t.lanes.length ? `<div class="lanes">${t.lanes.map(l => `<div class="lane"><h4><a data-open="${l.handle}">${esc(l.name)}</a></h4><div class="desc">@${esc(l.tag)} · ${esc(l.description)}</div>
+     ${l.chapters.map(c => `<div class="ev" data-open="${c.handle}"><b>${esc(c.title)}</b>${c.pov ? ` <span class="muted">· ${esc(c.pov)}</span>` : ""}<div>${esc(c.synopsis)}</div></div>`).join("") || "<div class='muted'>No chapters tagged yet</div>"}</div>`).join("")}</div>`
+    : `<p class="muted">Add notes to the Timeline folder with <code>@tag: Year1</code>, then tag chapters with <code>@time: Year1</code>.</p>`)
+    + (t.unplaced.length ? `<h3>Not on the timeline yet</h3>${t.unplaced.map(u => `<span class="chip" data-open="${u.handle}">${esc(u.title)}</span>`).join("")}` : "");
+}
+
+async function renderTodos() {
+  const t = await api("GET", "/api/todos");
+  const docs = [];
+  const walk = ns => ns.forEach(n => { if (n.type === "FILE" && n.class !== "TRASH") docs.push(n); walk(n.children); });
+  walk(S.project.tree);
+  $("#todoDoc").innerHTML = `<option value="">(no document)</option>` + docs.map(d => `<option value="${d.handle}">${esc(d.name)}</option>`).join("");
+  const name = h => findNode(h)?.name;
+  const open = t.list.filter(x => !x.done), done = t.list.filter(x => x.done);
+  $("#todoList").innerHTML = [...open, ...done].map(x => `<div class="todo ${x.done ? "done" : ""}"><input type="checkbox" data-tid="${x.id}" ${x.done ? "checked" : ""}><span class="tt">${esc(x.text)}</span>${x.handle && name(x.handle) ? `<a data-open="${x.handle}">${esc(name(x.handle))}</a>` : ""}<button data-del="${x.id}">✕</button></div>`).join("") || "<p class='muted'>Nothing on the list.</p>";
+  $("#todoDocs").innerHTML = t.inDocs.map(x => `<div class="todo"><span class="tt">${esc(x.text || "(blank)")}</span><a data-open="${x.handle}" data-line="${x.line}">${esc(x.doc)}, line ${x.line}</a></div>`).join("") || "<p class='muted'>None. Type <code>%TODO: fix this</code> on its own line in any document.</p>";
+  $$("[data-tid]").forEach(c => c.onchange = () => guard(async () => { await api("PATCH", "/api/todos/" + c.dataset.tid, { done: c.checked }); renderTodos(); }));
+  $$("[data-del]").forEach(b => b.onclick = () => guard(async () => { await api("DELETE", "/api/todos/" + b.dataset.del); renderTodos(); }));
+}
+$("#todoForm").onsubmit = e => { e.preventDefault(); guard(async () => {
+  const text = $("#todoText").value.trim(); if (!text) return;
+  await api("POST", "/api/todos", { text, handle: $("#todoDoc").value || null });
+  $("#todoText").value = ""; renderTodos();
+}); };
+
+// ------------------------------------------------------------- goals & gamification
+const pct = (a, b) => b ? Math.min(100, Math.round(a / b * 100)) : 0;
+function bigRing(p, done) {
+  const c = 2 * Math.PI * 15.5, off = c * (1 - p / 100);
+  return `<div class="big"><svg viewBox="0 0 36 36"><circle cx="18" cy="18" r="15.5" stroke="var(--panel2)"/><circle cx="18" cy="18" r="15.5" stroke="${done ? "var(--accent2)" : "var(--accent)"}" stroke-linecap="round" stroke-dasharray="${c}" stroke-dashoffset="${off}"/></svg></div>`;
+}
+function goalCard(label, words, target) {
+  const p = pct(words, target), done = target && words >= target;
+  return `<div class="gcard ${done ? "done" : ""}">${bigRing(target ? p : 0, done)}<div><div class="n">${fmt(words)}</div>
+    <div class="l">${label}${target ? ` · goal ${fmt(target)}` : " · no goal set"}</div>
+    <div class="l">${target ? (done ? "✔ goal reached" : `${fmt(target - words)} to go (${p}%)`) : ""}</div></div></div>`;
+}
+async function renderGoals() {
+  const g = await api("GET", "/api/goals");
+  celebrate(g.newAchievements);
+  updateHud(g);
+  const L = g.level, maxHeat = Math.max(1, ...g.heatmap.map(h => h.words));
+  const lvl = w => !w ? "" : w < maxHeat * .25 ? "l1" : w < maxHeat * .5 ? "l2" : w < maxHeat * .75 ? "l3" : "l4";
+  const earned = g.achievements.filter(a => a.earned), locked = g.achievements.filter(a => !a.earned);
+  $("#goals").innerHTML = `
+    ${g.nudge ? `<div class="nudge">${esc(g.nudge)}</div>` : ""}
+    <div class="goalcards">
+      ${goalCard("today", g.today, g.targets.daily)}
+      ${goalCard("this week", g.week, g.targets.weekly)}
+      ${goalCard("this month", g.month, g.targets.monthly)}
+      ${goalCard("whole novel", g.total, g.projectTarget)}
+    </div>
+    <div class="levelbox"><div class="row" style="justify-content:space-between"><span class="t">Level ${L.level} · ${esc(L.title)}</span>
+      <span class="muted">${fmt(L.xp)} XP · ${fmt(L.nextLevel - L.xp)} to level ${L.level + 1}</span></div>
+      <div class="bar"><div style="width:${L.progress}%"></div></div>
+      <div class="muted" style="font-size:12px">1 XP per word · +100 daily goal · +300 weekly goal · +1,000 monthly goal · +50 per sprint</div></div>
+    <div class="stats">
+      <div class="stat"><div class="n">🔥 ${g.streak}</div><div class="l">day streak${g.targets.daily ? " (days you hit your goal)" : ""}</div></div>
+      <div class="stat"><div class="n">${g.bestStreak}</div><div class="l">best streak</div></div>
+      <div class="stat"><div class="n">${fmt(g.bestDay.words)}</div><div class="l">best day${g.bestDay.date ? ` · ${g.bestDay.date}` : ""}</div></div>
+      <div class="stat"><div class="n">${g.neededPerDay != null ? fmt(g.neededPerDay) : "—"}</div><div class="l">${g.neededPerDay != null ? "words a day to hit your deadline" : "set a deadline to see your pace"}</div></div>
+      <div class="stat"><div class="n">${g.chaptersDone}</div><div class="l">chapters at their target</div></div>
+    </div>
+    <h3>Last 6 months</h3><div class="heat">${g.heatmap.map(h => `<i class="${lvl(h.words)}" title="${h.date}: ${fmt(h.words)} words"></i>`).join("")}</div>
+    <h3>Achievements · ${earned.length} of ${g.achievements.length}</h3>
+    <div class="ach">${[...earned, ...locked].map(a => `<div class="badge ${a.earned ? "" : "locked"}"><span class="ic">${a.icon}</span><div><b>${esc(a.name)}</b><small>${esc(a.description)}${a.earned ? ` · ${a.earned}` : ""}</small></div></div>`).join("")}</div>
+    <h3>Targets</h3>
+    <form class="goalform" id="goalForm">
+      <label>Daily (words)<input type="number" id="gDay" value="${g.targets.daily || ""}" min="0" step="50"></label>
+      <label>Weekly (words)<input type="number" id="gWeek" value="${g.targets.weekly || ""}" min="0" step="250"></label>
+      <label>Monthly (words)<input type="number" id="gMonth" value="${g.targets.monthly || ""}" min="0" step="1000"></label>
+      <label>Whole novel (words)<input type="number" id="gProj" value="${g.projectTarget || ""}" min="0" step="1000"></label>
+      <label>Deadline<input type="date" id="gDead" value="${g.deadline || ""}"></label>
+      <button>Save targets</button></form>
+    <p class="muted">Give a chapter its own target with a line like <code>% Target: 3600 words</code>.</p>`;
+  $("#goalForm").onsubmit = e => { e.preventDefault(); guard(async () => {
+    await api("PUT", "/api/goals", { dailyTarget: +$("#gDay").value || 0, weeklyTarget: +$("#gWeek").value || 0,
+      monthlyTarget: +$("#gMonth").value || 0, projectTarget: +$("#gProj").value || 0, deadline: $("#gDead").value || "" });
+    S.project = await api("GET", "/api/project"); renderProgress(S.project.novelWords); renderGoals();
+  }); };
+}
+
+// header status
+function updateHud(g) {
+  S.status = g;
+  const dg = g.targets.daily, p = pct(g.today, dg);
+  $("#hudStreak").textContent = `🔥 ${g.streak}`;
+  $("#hudStreak").classList.toggle("cold", !g.streak);
+  $("#hudTodayTxt").textContent = dg ? `${fmt(g.today)} / ${fmt(dg)}` : `${fmt(g.today)} today`;
+  const ring = $("#hudRing"); ring.style.strokeDashoffset = 97.4 * (1 - (dg ? p : 0) / 100);
+  ring.classList.toggle("done", dg && g.today >= dg);
+  $("#hudLevel").textContent = `Lv ${g.level.level} · ${g.level.title}`;
+  $("#hudLevel").title = `${fmt(g.level.xp)} XP, ${g.level.progress}% to the next level`;
+  $("#hudToday").title = g.nudge || "Words today";
+  if (S.lastToday != null && dg && S.lastToday < dg && g.today >= dg)
+    celebrate([{ icon: "🎯", name: "Daily goal reached!", description: `${fmt(g.today)} words today. Nice.` }]);
+  if (S.lastLevel != null && g.level.level > S.lastLevel)
+    celebrate([{ icon: "⭐", name: `Level ${g.level.level}: ${g.level.title}`, description: "You levelled up." }]);
+  S.lastToday = g.today; S.lastLevel = g.level.level;
+}
+async function refreshHud() { try { const s = await api("GET", "/api/status"); updateHud(s); celebrate(s.newAchievements); } catch {} }
+$$("#hudStreak,#hudToday,#hudLevel").forEach(el => el.onclick = () => showView("goals"));
+$("#hudSprint").onclick = () => showView("sprint");
+
+function celebrate(list) {
+  (list || []).forEach((a, i) => setTimeout(() => {
+    const t = document.createElement("div"); t.className = "toast";
+    t.innerHTML = `<span class="ic">${a.icon}</span><div><b>${esc(a.name)}</b><span class="muted">${esc(a.description)}</span></div>`;
+    $("#toasts").appendChild(t); setTimeout(() => t.remove(), 6000);
+    confetti();
+  }, i * 900));
+}
+function confetti() {
+  const colours = ["#d9a55b", "#7fb0a0", "#e6e3dc", "#d77a6a", "#9db3e0"];
+  for (let i = 0; i < 70; i++) {
+    const c = document.createElement("div"); c.className = "confetti";
+    c.style.left = Math.random() * 100 + "vw"; c.style.background = colours[i % colours.length];
+    c.style.animationDuration = 1.8 + Math.random() * 1.8 + "s"; c.style.animationDelay = Math.random() * .4 + "s";
+    document.body.appendChild(c); setTimeout(() => c.remove(), 4200);
+  }
+}
+
+// ------------------------------------------------------------- sprints
+let sprintTick;
+async function renderSprint() {
+  const g = S.status || await api("GET", "/api/status");
+  const full = await api("GET", "/api/goals");
+  const a = full.activeSprint;
+  if (a) {
+    const end = new Date(a.started).getTime() + a.minutes * 60000;
+    $("#sprint").innerHTML = `<div class="sprintbox"><div class="clock" id="sClock"></div>
+      <p style="text-align:center"><span id="sWords">0</span> words${a.goal ? ` of ${fmt(a.goal)}` : ""} · ${a.minutes}-minute sprint</p>
+      <div class="bar"><div id="sBar"></div></div>
+      <div class="row" style="justify-content:center;margin-top:16px"><button id="sWrite">Back to writing</button><button id="sFinish">Finish now</button><button id="sCancel">Cancel</button></div></div>`;
+    $("#sWrite").onclick = () => showView("write");
+    $("#sFinish").onclick = () => guard(finishSprint);
+    $("#sCancel").onclick = () => guard(async () => { await api("DELETE", "/api/sprints"); S.sprint = null; tickSprint(); renderSprint(); });
+    S.sprint = { ...a, end };
+    tickSprint();
+  } else {
+    S.sprint = null;
+    $("#sprint").innerHTML = `<div class="sprintbox"><p>Pick a time and a word goal, then write without stopping until the clock runs out. Every finished sprint is worth 50 XP.</p>
+      <h3>Minutes</h3><div class="presets" id="sMins">${[10, 15, 25, 45, 60].map(m => `<button data-m="${m}" class="${m === 25 ? "on" : ""}">${m}</button>`).join("")}</div>
+      <h3>Word goal</h3><div class="presets" id="sGoals">${[0, 250, 500, 750, 1000].map(w => `<button data-w="${w}" class="${w === 500 ? "on" : ""}">${w ? fmt(w) : "None"}</button>`).join("")}</div>
+      <button id="sStart" style="margin-top:14px;font-size:16px;padding:10px 22px">Start sprint</button></div>
+      <h3>Recent sprints</h3>${full.sprints.length ? `<table><tr><th>When</th><th>Minutes</th><th>Words</th><th>Goal</th></tr>${full.sprints.map(s => `<tr><td>${s.finished.replace("T", " ").slice(0, 16)}</td><td>${s.minutes}</td><td>${fmt(s.words)}</td><td>${s.goal ? (s.won ? "✔ " : "✗ ") + fmt(s.goal) : "—"}</td></tr>`).join("")}</table>` : "<p class='muted'>None yet.</p>"}`;
+    $$("#sMins button,#sGoals button").forEach(b => b.onclick = () => { $$("button", b.parentElement).forEach(x => x.classList.remove("on")); b.classList.add("on"); });
+    $("#sStart").onclick = () => guard(async () => {
+      const minutes = +$("#sMins .on").dataset.m, goal = +$("#sGoals .on").dataset.w;
+      await api("POST", "/api/sprints", { minutes, goal });
+      await renderSprint(); showView("write");
+    });
+  }
+}
+async function finishSprint() {
+  const r = await api("POST", "/api/sprints/finish");
+  S.sprint = null; tickSprint();
+  const s = r.sprint;
+  celebrate([{ icon: s.won ? "🏅" : "⏱️", name: s.won ? "Sprint won!" : "Sprint finished", description: `${fmt(s.words)} words in ${s.minutes} minutes${s.goal ? ` (goal ${fmt(s.goal)})` : ""}. +50 XP` }, ...(r.newAchievements || [])]);
+  refreshHud(); if (S.view === "sprint") renderSprint();
+}
+function tickSprint() {
+  clearInterval(sprintTick);
+  const hud = $("#hudSprint");
+  if (!S.sprint) { hud.hidden = true; return; }
+  const step = async () => {
+    const left = Math.max(0, S.sprint.end - Date.now());
+    const mm = String(Math.floor(left / 60000)).padStart(2, "0"), ss = String(Math.floor(left / 1000) % 60).padStart(2, "0");
+    hud.hidden = false; hud.textContent = `⏱ ${mm}:${ss}`;
+    if ($("#sClock")) $("#sClock").textContent = `${mm}:${ss}`;
+    const words = Math.max(0, (S.liveWords ?? S.project.novelWords) - S.sprint.startWords);
+    if ($("#sWords")) { $("#sWords").textContent = fmt(words); $("#sBar").style.width = pct(words, S.sprint.goal) + "%"; }
+    if (left <= 0) { clearInterval(sprintTick); if (S.dirty) await save(); guard(finishSprint); }
+  };
+  step(); sprintTick = setInterval(step, 1000);
+}
+async function resumeSprint() {
+  try { const g = await api("GET", "/api/goals"); if (g.activeSprint) { S.sprint = { ...g.activeSprint, end: new Date(g.activeSprint.started).getTime() + g.activeSprint.minutes * 60000 }; tickSprint(); } } catch {}
+}
+
+async function renderBackup() {
+  const b = await api("GET", "/api/backup");
+  const st = b.state;
+  $("#backup").innerHTML = `<div class="stats">
+    <div class="stat"><div class="n" style="font-size:18px">${st.last || "Never"}</div><div class="l">last backup ${st.ok === false ? "· <span style='color:var(--danger)'>failed</span>" : ""}</div></div>
+    <div class="stat"><div class="n" style="font-size:18px">${esc(b.at)}</div><div class="l">daily automatic backup</div></div>
+    <div class="stat"><div class="n" style="font-size:18px">${b.remote ? esc(b.remote) : "Not set up"}</div><div class="l">off-site copy (rclone)</div></div></div>
+    <p>${esc(st.message)}</p><button id="bNow" ${st.running ? "disabled" : ""}>Back up now</button>
+    <h3>Snapshots on the NAS (newest first, keeping ${b.keep})</h3>
+    <table><tr><th>File</th><th>Time</th><th>Size</th></tr>${b.snapshots.map(s => `<tr><td><a href="/api/backup/${encodeURIComponent(s.file)}">${esc(s.file)}</a></td><td>${s.time}</td><td>${Math.round(s.bytes / 1024)} KB</td></tr>`).join("") || "<tr><td colspan=3 class=muted>None yet</td></tr>"}</table>`;
+  $("#bNow").onclick = () => guard(async () => { $("#bNow").disabled = true; $("#bNow").textContent = "Backing up…"; await api("POST", "/api/backup"); renderBackup(); });
+}
+
+// keep read-only state fresh (desktop app opened/closed)
+setInterval(async () => {
+  try { const p = await api("GET", "/api/project"); if (p.readOnly !== S.project.readOnly) { await load(); if (S.doc && !S.dirty) openDoc(S.doc.handle); } } catch {}
+}, 15000);
+
+function start() {
+  load().then(() => { S.liveWords = S.project.novelWords; refreshHud(); resumeSprint(); }).catch(e => {
+    document.body.innerHTML = `<div style="padding:40px;max-width:640px;font-family:system-ui"><h2>Waiting for the project</h2><p>${esc(e.message)}</p><p style="color:#999">Retrying every 10 seconds…</p></div>`;
+    setTimeout(() => location.reload(), 10000);
+  });
+}
+start();

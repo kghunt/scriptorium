@@ -1,0 +1,86 @@
+# Scriptorium
+
+A web version of novelWriter that runs in Docker on your NAS. It opens and saves the same project files as the novelWriter desktop app, so you can write in the desktop app at home and in a browser anywhere else.
+
+You reach it privately over Tailscale from any of your machines. It's never exposed to the internet.
+
+## What it does
+
+- **Write**: the project tree, an editor with autosave, word counts, synopsis, tags and references.
+- **Outline**: every chapter with its synopsis, POV, word count against its target, and to-dos.
+- **Characters**: character sheets with fields (role, appearance, backstory, arc…) and the chapters each character appears in.
+- **Timeline**: Timeline notes (`@tag: Year1`) as columns, with chapters placed by `@time: Year1`.
+- **To-dos**: a checklist, plus every `%TODO:` line in your documents.
+- **Goals**: daily, weekly, monthly and whole-novel targets, a deadline pace, streaks, best day, a 6-month heatmap, XP and levels, and 23 achievements to unlock.
+- **Sprint**: timed writing sprints (10–60 minutes) with a word goal and a countdown in the header.
+- **Backup**: nightly zip snapshots on the NAS, an optional copy to Google Drive (or any rclone remote), and a "Back up now" button.
+
+Everything it stores is in the project folder. Extra data (to-dos, writing history, deadline) is kept in `meta/scriptorium.json`, which novelWriter ignores.
+
+### Using it alongside the desktop app
+
+Don't edit in both at the same time. While the desktop app has the project open, Scriptorium switches to read-only and shows a banner, and it unlocks again when you close the desktop app. After you edit in the browser, novelWriter rebuilds its index automatically the next time it opens the project.
+
+## Setting it up on the UGREEN NAS
+
+### 1. Get a Tailscale auth key
+
+In the Tailscale admin console, go to **Settings → Keys → Generate auth key**. A one-off key is fine. Copy the key.
+
+For the `https://` address in step 4, also turn on **MagicDNS** and **HTTPS Certificates** under **DNS** in the admin console.
+
+### 2. Copy the folder and fill in the settings
+
+Copy this whole `scriptorium` folder into the `docker` shared folder on the NAS, so it's at `/volume1/docker/scriptorium`.
+
+Open `docker-compose.yml` and change the lines marked `CHANGE ME`:
+
+- `TS_AUTHKEY`: the key from step 1.
+- `PUID` / `PGID`: your NAS user's IDs, so the files stay owned by you. Enable SSH under Control Panel → Terminal, log in and run `id yourusername`.
+- The project path, if yours isn't `/volume1/quick/My Novel/My Novel`. It must be the folder that contains `nwProject.nwx`. In the UGOS File Manager, right-click the folder and choose Properties to see its full path.
+
+There's no `.env` file and no image to build, because UGOS doesn't always handle either. The first start installs what's needed, so it takes a minute or two.
+
+### 3. Start it
+
+In UGOS, open **Docker → Project → Create**. Set the project path to `/volume1/docker/scriptorium` and either let it pick up `docker-compose.yml` or paste the file's contents in, then deploy.
+
+Over SSH, the equivalent is:
+
+```
+cd /volume1/docker/scriptorium
+sudo docker compose up -d
+```
+
+### 4. Open it
+
+From any machine on your tailnet:
+
+- `https://scriptorium.<your-tailnet>.ts.net` (find the exact name in the Tailscale admin console), or
+- `http://scriptorium:8080`
+
+On your home network you can also use `http://<nas-ip>:8085`.
+
+## Backing up to Google Drive
+
+Zip snapshots on the NAS work straight away. To also copy the project to Google Drive:
+
+1. On your Ubuntu desktop, install rclone (`sudo apt install rclone`) and run `rclone authorize "drive"`. Sign in to Google in the browser window, then copy the long token it prints.
+2. On the NAS, run:
+   ```
+   cd /volume1/docker/scriptorium
+   sudo docker compose run --rm scriptorium rclone config
+   ```
+   Choose `n` (new remote), name it `gdrive`, pick `drive` (Google Drive), leave the client ID and secret blank, and choose scope `1`. When it asks "Use web browser to automatically authenticate?", answer `n` and paste the token from step 1.
+3. In `docker-compose.yml`, set `RCLONE_REMOTE: "gdrive:Backups/My Novel"`, then redeploy the project.
+4. Open the **Backup** tab and click **Back up now** to test it.
+
+The off-site copy is a mirror of the project. Older versions of changed files are kept in a dated `…_old` folder next to it on Drive. Any rclone remote works (OneDrive, Dropbox, another NAS…).
+
+## Troubleshooting
+
+- **"Couldn't load the project"**: the project path in `docker-compose.yml` is wrong. It must be the folder that contains `nwProject.nwx`.
+- **Read-only banner that won't go away**: the desktop app is open, or crashed and left `nwProject.lock` behind. Opening and closing novelWriter clears it.
+- **Can't save, permission denied**: check `PUID`/`PGID` in `docker-compose.yml`.
+- **Tailscale doesn't connect**: check the logs with `sudo docker logs scriptorium-tailscale`. Auth keys expire, so if the first start was late, make a new key, delete the contents of `tailscale/state`, and start it again.
+- **To add a password**: set `APP_PASSWORD` in `docker-compose.yml`.

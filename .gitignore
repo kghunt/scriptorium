@@ -1,0 +1,6 @@
+__pycache__/
+tailscale/state/*
+!tailscale/state/.keep
+rclone/*
+!rclone/.keep
+.env

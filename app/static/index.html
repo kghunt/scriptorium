@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scriptorium</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header id="top">
+  <button id="menuBtn" class="icon" title="Show or hide the project tree">☰</button>
+  <div id="projName">Scriptorium</div>
+  <nav id="tabs">
+    <button data-view="write" class="on">Write</button>
+    <button data-view="outline">Outline</button>
+    <button data-view="characters">Characters</button>
+    <button data-view="timeline">Timeline</button>
+    <button data-view="todos">To-dos</button>
+    <button data-view="goals">Goals</button>
+    <button data-view="sprint">Sprint</button>
+    <button data-view="backup">Backup</button>
+  </nav>
+  <div id="hud">
+    <span id="hudStreak" title="Writing streak">🔥 0</span>
+    <span id="hudToday" title="Words today against your daily goal"><span class="ring"><svg viewBox="0 0 36 36"><circle cx="18" cy="18" r="15.5" class="bg"/><circle cx="18" cy="18" r="15.5" class="fg" id="hudRing"/></svg></span><span id="hudTodayTxt">0</span></span>
+    <span id="hudLevel" title="Level">Lv 1</span>
+    <span id="hudSprint" hidden title="Sprint running"></span>
+  </div>
+  <div id="progress" title="Novel words against your project target">
+    <div class="bar"><div id="progFill"></div></div>
+    <span id="progText"></span>
+  </div>
+</header>
+<div id="roBanner" hidden>The project is open in the novelWriter desktop app, so it's read-only here. Close it on your computer to edit.</div>
+<main>
+  <aside id="side">
+    <div class="tools">
+      <button id="tNewDoc" title="New document">+ Doc</button>
+      <button id="tNewFolder" title="New folder">+ Folder</button>
+      <button id="tRename" title="Rename">Rename</button>
+      <button id="tUp" title="Move up">↑</button>
+      <button id="tDown" title="Move down">↓</button>
+      <button id="tMove" title="Move to another folder">Move</button>
+      <button id="tTrash" title="Move to Trash">🗑</button>
+    </div>
+    <div id="tree"></div>
+  </aside>
+
+  <section id="view-write" class="view on">
+    <div id="edHead">
+      <input id="docTitle" readonly>
+      <span id="saveState"></span>
+      <button id="focusBtn" class="icon" title="Focus mode">⤢</button>
+    </div>
+    <textarea id="editor" spellcheck="true" placeholder="Pick a document from the tree…" disabled></textarea>
+    <div id="edFoot"><span id="docWords"></span><span id="docTarget"></span><span class="hint">Ctrl+S saves · it also saves automatically</span></div>
+  </section>
+  <aside id="info" class="view-write-only">
+    <h3>Synopsis</h3><p id="iSyn" class="muted">—</p>
+    <h3>Target</h3><div class="bar"><div id="iTargetFill"></div></div><p id="iTarget" class="muted">—</p>
+    <h3>References</h3><div id="iRefs" class="muted">—</div>
+    <h3>Appears in</h3><div id="iUsed" class="muted">—</div>
+    <h3>To-dos in this doc</h3><div id="iTodos" class="muted">—</div>
+    <h3>Insert a tag</h3><div id="iTags"></div>
+    <details><summary>Syntax help</summary>
+      <pre># Part   ## Chapter   ### Scene
+##! Unnumbered chapter
+%Synopsis: one-line summary
+%TODO: something to fix
+% Target: 3600 words
+@pov: Tag   @char: Tag, Tag
+@plot: Tag  @location: Tag
+@object: Tag  @time: Tag
+@tag: Name  (in notes)
+**bold**  _italic_  ~~strike~~</pre>
+    </details>
+  </aside>
+
+  <section id="view-outline" class="view"><h2>Outline</h2><div id="outline"></div></section>
+  <section id="view-characters" class="view"><h2>Characters <button id="newChar">+ New character</button></h2><div id="chars"></div></section>
+  <section id="view-timeline" class="view"><h2>Timeline</h2><div id="timeline"></div></section>
+  <section id="view-todos" class="view"><h2>To-dos</h2>
+    <form id="todoForm"><input id="todoText" placeholder="Add a to-do…"><select id="todoDoc"><option value="">(no document)</option></select><button>Add</button></form>
+    <div id="todoList"></div>
+    <h3>Marked in your documents with %TODO:</h3><div id="todoDocs"></div>
+  </section>
+  <section id="view-goals" class="view"><h2>Goals</h2><div id="goals"></div></section>
+  <section id="view-sprint" class="view"><h2>Writing sprint</h2><div id="sprint"></div></section>
+  <section id="view-backup" class="view"><h2>Backup</h2><div id="backup"></div></section>
+</main>
+
+<dialog id="dlg"><form method="dialog" id="dlgForm"><h3 id="dlgTitle"></h3><div id="dlgBody"></div>
+<menu><button value="cancel" formnovalidate>Cancel</button><button value="ok" id="dlgOk">OK</button></menu></form></dialog>
+<div id="toasts"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>
