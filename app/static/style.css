@@ -169,3 +169,22 @@ dialog menu{display:flex;justify-content:flex-end;gap:8px;padding:0;margin:16px 
 .nopts input[type=time],.nopts select{padding:4px 6px}
 
 #wpBanner{background:#5a2626;color:#f6c8c0;padding:6px 14px;font-size:13px}
+
+.pushask{position:fixed;left:50%;bottom:calc(18px + env(safe-area-inset-bottom));transform:translateX(-50%);z-index:55;background:var(--panel);border:1px solid var(--accent);border-radius:14px;padding:14px 16px;box-shadow:0 10px 40px #000a;display:grid;gap:6px;width:min(420px,calc(100vw - 24px));animation:pop .35s ease-out}
+.pushask span{color:var(--muted);font-size:13px}
+.pushask .row{justify-content:flex-end;margin-top:4px}
+.pushask .pa-yes{border-color:var(--accent);color:var(--accent)}
+
+/* layout: header can wrap on small screens */
+body{display:flex;flex-direction:column}
+main,#roBanner:not([hidden])+main{height:auto;flex:1;min-height:0}
+body.focus main{height:auto}
+@media (max-width:900px){
+  #top{flex-wrap:wrap;height:auto;padding:6px 10px;row-gap:4px}
+  #tabs{order:3;flex-basis:100%}
+  #hud>#hudLevel{display:none}
+  #hud{margin-left:auto}
+  #side{position:fixed;top:0;bottom:0;left:0;height:auto;z-index:20;box-shadow:10px 0 30px #0008;padding-top:env(safe-area-inset-top)}
+  #top{padding-top:calc(6px + env(safe-area-inset-top))}
+}
+@media (max-width:900px){#edFoot .hint{display:none}}

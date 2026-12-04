@@ -80,7 +80,7 @@ async function select(h, line) {
   const n = findNode(h); if (!n) return;
   if (S.dirty) await save();
   S.sel = h; renderTree();
-  if (n.type === "FILE") { showView("write"); await openDoc(h, line); }
+  if (n.type === "FILE") { showView("write"); await openDoc(h, line); if (narrow()) $("#side").classList.add("hide"); }
 }
 function folderOptions(exclude) {
   const out = [];
@@ -131,6 +131,8 @@ $("#tTrash").onclick = () => guard(async () => {
   await load();
 });
 $("#menuBtn").onclick = () => $("#side").classList.toggle("hide");
+const narrow = () => matchMedia("(max-width:900px)").matches;
+if (narrow()) $("#side").classList.add("hide");
 
 // ------------------------------------------------------------- editor
 const ed = $("#editor");
@@ -499,6 +501,43 @@ function deviceName() {
 }
 async function swReg() { if (!("serviceWorker" in navigator)) return null; return navigator.serviceWorker.register("/sw.js", { scope: "/" }); }
 async function currentSub() { const r = await swReg(); return r && r.pushManager ? r.pushManager.getSubscription() : null; }
+// Ask for permission (must run from a tap), subscribe this device and register it with the server.
+async function enablePush(sendTest) {
+  const perm = Notification.permission === "granted" ? "granted" : await Notification.requestPermission();
+  if (perm !== "granted") return false;
+  const reg = await swReg(); await navigator.serviceWorker.ready;
+  const { key } = await api("GET", "/api/push/key");
+  let sub = await reg.pushManager.getSubscription();
+  if (sub && sub.options?.applicationServerKey) {
+    const cur = btoa(String.fromCharCode(...new Uint8Array(sub.options.applicationServerKey))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    if (cur !== key) { await sub.unsubscribe(); sub = null; }
+  }
+  if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(key) });
+  await api("POST", "/api/push/subscribe", { subscription: sub.toJSON(), name: deviceName() });
+  if (sendTest) await api("POST", "/api/push/test");
+  return true;
+}
+
+// On opening the app: quietly re-register if allowed already, or offer a one-tap prompt.
+async function pushPrompt() {
+  const supported = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+  const snoozed = +(localStorage.getItem("sc_push_snooze") || 0) > Date.now();
+  const show = (html, onYes) => {
+    const el = document.createElement("div"); el.className = "pushask"; el.innerHTML = html;
+    document.body.appendChild(el);
+    $(".pa-no", el).onclick = () => { localStorage.setItem("sc_push_snooze", Date.now() + 14 * 864e5); el.remove(); };
+    if (onYes) $(".pa-yes", el).onclick = () => guard(async () => { el.remove(); if (await enablePush(true)) celebrate([{ icon: "🔔", name: "Notifications on", description: "You'll get reminders on this device." }]); });
+  };
+  if (!window.isSecureContext) return;
+  if (isIOS && !standalone) {
+    if (!snoozed) show(`<b>Get writing reminders on this ${isIOS && /iPad/.test(navigator.userAgent) ? "iPad" : "iPhone"}</b><span>Tap <b>Share</b> → <b>Add to Home Screen</b>, then open Scriptorium from the new icon.</span><div class="row"><button class="pa-no">Not now</button></div>`);
+    return;
+  }
+  if (!supported || Notification.permission === "denied") return;
+  if (Notification.permission === "granted") { enablePush(false).catch(() => {}); return; }
+  if (!snoozed) show(`<b>Turn on writing reminders?</b><span>Get a nudge when you're behind, a warning before your streak ends, and news when you hit a goal.</span><div class="row"><button class="pa-yes">Turn on</button><button class="pa-no">Not now</button></div>`, true);
+}
+
 async function renderNotify() {
   const box = $("#notify");
   const info = await api("GET", "/api/push"), s = info.settings;
@@ -536,18 +575,7 @@ async function renderNotify() {
     if (sub && sub.endpoint === b.dataset.ep) await sub.unsubscribe();
     renderNotify();
   }));
-  $("#nOn") && ($("#nOn").onclick = () => guard(async () => {
-    const perm = await Notification.requestPermission();
-    if (perm !== "granted") { renderNotify(); return; }
-    const reg = await swReg(); await navigator.serviceWorker.ready;
-    const { key } = await api("GET", "/api/push/key");
-    let s2 = await reg.pushManager.getSubscription();
-    if (s2) await s2.unsubscribe();
-    s2 = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(key) });
-    await api("POST", "/api/push/subscribe", { subscription: s2.toJSON(), name: deviceName() });
-    await api("POST", "/api/push/test");
-    renderNotify();
-  }));
+  $("#nOn") && ($("#nOn").onclick = () => guard(async () => { await enablePush(true); renderNotify(); }));
   $("#nOff") && ($("#nOff").onclick = () => guard(async () => { await api("POST", "/api/push/unsubscribe", { endpoint: sub.endpoint }); await sub.unsubscribe(); renderNotify(); }));
   $("#nTest") && ($("#nTest").onclick = () => guard(async () => { const r = await api("POST", "/api/push/test"); $("#nMsg").textContent = r.errors?.length ? "Problem: " + r.errors.join("; ") : `Sent to ${r.sent} device(s).`; }));
 }
@@ -571,7 +599,7 @@ setInterval(async () => {
 }, 15000);
 
 function start() {
-  load().then(() => { S.liveWords = S.project.novelWords; refreshHud(); resumeSprint(); swReg().catch(() => {}); const h = location.hash.slice(1); if (h && document.getElementById("view-" + h)) showView(h); }).catch(e => {
+  load().then(() => { S.liveWords = S.project.novelWords; refreshHud(); resumeSprint(); swReg().then(() => setTimeout(pushPrompt, 2500)).catch(() => {}); const h = location.hash.slice(1); if (h && document.getElementById("view-" + h)) showView(h); }).catch(e => {
     document.body.innerHTML = `<div style="padding:40px;max-width:640px;font-family:system-ui"><h2>Waiting for the project</h2><p>${esc(e.message)}</p><p style="color:#999">Retrying every 10 seconds…</p></div>`;
     setTimeout(() => location.reload(), 10000);
   });
