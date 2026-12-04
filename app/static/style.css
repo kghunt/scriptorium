@@ -198,6 +198,8 @@ dialog menu{display:flex;justify-content:flex-end;gap:8px;padding:0;margin:16px 
 .nopts input[type=time],.nopts select{padding:4px 6px}
 
 #wpBanner{background:#5a2626;color:#f6c8c0;padding:6px 14px;font-size:13px}
+#offBanner{background:#24405a;color:#cfe3f6;padding:6px 14px;font-size:13px}
+#offBanner.sync{background:#2d4a33;color:#cfeed6}
 
 .pushask{position:fixed;left:50%;bottom:calc(18px + env(safe-area-inset-bottom));transform:translateX(-50%);z-index:55;background:var(--panel);border:1px solid var(--accent);border-radius:14px;padding:14px 16px;box-shadow:0 10px 40px #000a;display:grid;gap:6px;width:min(420px,calc(100vw - 24px));animation:pop .35s ease-out}
 .pushask span{color:var(--muted);font-size:13px}
@@ -253,7 +255,7 @@ body.nogame #hudStreak,body.nogame #hudLevel{display:none !important}
 @media (max-width:900px){
   html,body{overflow:hidden;overscroll-behavior:none}
   body.vv{position:fixed;left:0;right:0;top:0;height:var(--vvh,100%);transform:translateY(var(--vvtop,0px))}
-  body.kb #top,body.kb #edFoot,body.kb #edHead,body.kb #roBanner,body.kb #wpBanner{display:none}
+  body.kb #top,body.kb #edFoot,body.kb #edHead,body.kb #roBanner,body.kb #wpBanner,body.kb #offBanner{display:none}
   body.kb #fmtBar{order:3;border-bottom:none;border-top:1px solid var(--line);padding:6px 8px calc(6px + env(safe-area-inset-bottom))}
   body.kb #edWrap{order:2}
   body.kb #editor,body.kb #edHl{padding-top:14px}

@@ -267,21 +267,56 @@ def get_doc(handle: str):
     meta, body = P().read_doc(handle)
     idx = P().index()["docs"].get(handle, {})
     return {"handle": handle, "meta": meta, "text": body, "info": idx,
-            "readOnly": P().desktop_open}
+            "hash": _hash(body), "readOnly": P().desktop_open}
+
+
+def _hash(body: str) -> str:
+    if not body.endswith("\n"):
+        body += "\n"
+    return hashlib.sha1(body.encode("utf-8")).hexdigest()
+
+
+@app.get("/api/offline-pack")
+def offline_pack():
+    """Every document in the project, so a phone or laptop can keep working without a connection."""
+    p = P()
+    docs = {}
+    idx = p.index()["docs"]
+    for _cls, n in p.ordered_files():
+        h = n["handle"]
+        meta, body = p.read_doc(h)
+        docs[h] = {"handle": h, "meta": meta, "text": body, "info": idx.get(h, {}),
+                   "hash": _hash(body), "readOnly": p.desktop_open}
+    return {"docs": docs}
 
 
 class DocBody(BaseModel):
     text: str
+    base: str | None = None      # hash of the version this edit started from
+    offline: bool = False        # the edit was made without a connection
 
 
 @app.put("/api/docs/{handle}")
 def put_doc(handle: str, x: DocBody):
-    counts = P().write_doc(handle, x.text)
+    p = P()
+    with p.lock:
+        _, current = p.read_doc(handle)
+        if x.base and _hash(current) != x.base and _hash(current) != _hash(x.text):
+            # Changed somewhere else since this edit started: keep both versions.
+            it = p._item(handle)
+            name = (it.find("name").text or "Untitled")
+            when = datetime.now().strftime("%d %b %H:%M")
+            label = "offline edit" if x.offline else "other device"
+            copy = p.create(it.get("parent"), f"{name} ({label} {when})", "FILE", "NOTE")
+            p.write_doc(copy, x.text)
+            return {"conflict": True, "copy": copy, "copyName": f"{name} ({label} {when})",
+                    "hash": _hash(current), "novelWords": p.novel_words()}
+        counts = p.write_doc(handle, x.text)
     try:
         _push_events()
     except Exception:  # noqa: BLE001  never let a notification problem block a save
         pass
-    return {"counts": counts, "novelWords": P().novel_words()}
+    return {"counts": counts, "hash": _hash(x.text), "novelWords": P().novel_words()}
 
 
 def _push_events():

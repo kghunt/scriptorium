@@ -7,15 +7,123 @@ const fmt = n => (n ?? 0).toLocaleString();
 const S = { pid: new URLSearchParams(location.search).get("p") || localStorage.getItem("sc_pid") || null, project: null, index: null, sel: null, doc: null, dirty: false, saving: false, collapsed: new Set(JSON.parse(localStorage.getItem("sc_collapsed") || "[]")), view: "write" };
 const ICONS = { NOVEL:"📖", PLOT:"🧭", CHARACTER:"👤", WORLD:"🗺️", TIMELINE:"⏳", OBJECT:"🔑", ENTITY:"🏛️", CUSTOM:"✳️", ARCHIVE:"🗄️", TRASH:"🗑️" };
 
+// ------------------------------------------------------------- offline store
+// Everything the app has read is kept in IndexedDB so it can be shown without a connection,
+// and saves made offline wait in an "outbox" until the NAS can be reached again.
+const DB = (() => {
+  let dbp;
+  const open = () => dbp ||= new Promise((res, rej) => {
+    const r = indexedDB.open("scriptorium", 1);
+    r.onupgradeneeded = () => { r.result.createObjectStore("cache"); r.result.createObjectStore("outbox"); };
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  });
+  const tx = async (store, mode, fn) => {
+    const db = await open();
+    return new Promise((res, rej) => {
+      const t = db.transaction(store, mode); const q = fn(t.objectStore(store));
+      t.oncomplete = () => res(q?.result); t.onerror = () => rej(t.error);
+    });
+  };
+  const safe = p => p.catch(() => undefined);
+  return {
+    get: (st, k) => safe(tx(st, "readonly", o => o.get(k))),
+    put: (st, k, v) => safe(tx(st, "readwrite", o => o.put(v, k))),
+    putMany: (st, entries) => safe(tx(st, "readwrite", o => { for (const [k, v] of entries) o.put(v, k); })),
+    del: (st, k) => safe(tx(st, "readwrite", o => o.delete(k))),
+    all: async st => (await safe(tx(st, "readonly", o => o.getAll()))) || [],
+  };
+})();
+const cacheKey = (path, pid = S.pid) => (pid || "") + "|" + path;
+const outKey = (h, pid = S.pid) => (pid || "") + "|" + h;
+const NO_CACHE = /^\/api\/(status|sprints|push|backup|offline-pack)/;
+const DOWN = [502, 503, 504];
+
 async function api(method, path, body) {
   const headers = body ? {"Content-Type":"application/json"} : {};
   if (S.pid) headers["X-Project"] = S.pid;
-  const r = await fetch(path, { method, headers, body: body ? JSON.stringify(body) : undefined });
+  let r;
+  try { r = await fetch(path, { method, headers, body: body ? JSON.stringify(body) : undefined }); }
+  catch { return offlineFallback(method, path); }
+  if (DOWN.includes(r.status)) return offlineFallback(method, path);
+  setOffline(false);
   if (r.status === 401) { location.href = "/login"; throw new Error("login"); }
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(data.detail || r.statusText);
+  if (method === "GET" && !NO_CACHE.test(path)) {
+    DB.put("cache", cacheKey(path, path === "/api/project" ? data.id : S.pid), data);
+  }
   return data;
 }
+async function offlineFallback(method, path) {
+  setOffline(true);
+  if (method === "GET" && !NO_CACHE.test(path)) {
+    const hit = await DB.get("cache", cacheKey(path));
+    if (hit) return hit;
+    throw new Error("You're offline, and this hasn't been saved on this device yet.");
+  }
+  throw new Error("You're offline. This needs a connection to the NAS.");
+}
+
+function setOffline(v) {
+  const was = S.offline; S.offline = v;
+  if (was && !v) syncOutbox();
+  if (was !== v) updateOfflineBanner();
+}
+async function updateOfflineBanner() {
+  const n = (await DB.all("outbox")).length, b = $("#offBanner");
+  const ch = n === 1 ? "1 chapter" : `${n} chapters`;
+  if (S.offline) b.textContent = "Offline. Your writing is kept on this device and syncs when the NAS is back." + (n ? ` ${ch} waiting.` : "");
+  else if (n) b.textContent = `Back online: syncing ${ch} edited offline…`;
+  b.hidden = !S.offline && !n; b.classList.toggle("sync", !S.offline);
+}
+
+// Download every document in the project so it can all be opened offline.
+async function prefetchProject() {
+  const pid = S.pid; if (!pid || S.offline) return;
+  const last = +localStorage.getItem("sc_pack_" + pid) || 0;
+  if (Date.now() - last < 5 * 60000) return;
+  try {
+    const r = await fetch("/api/offline-pack", { headers: { "X-Project": pid } });
+    if (!r.ok) return;
+    const { docs } = await r.json();
+    await DB.putMany("cache", Object.entries(docs).map(([h, d]) => [cacheKey("/api/docs/" + h, pid), d]));
+    localStorage.setItem("sc_pack_" + pid, Date.now());
+    for (const v of ["/api/outline", "/api/characters", "/api/timeline", "/api/todos", "/api/goals", "/api/projects"]) await api("GET", v).catch(() => {});
+  } catch {}
+}
+
+// Send saves made offline. If a chapter changed on the NAS in the meantime,
+// the server keeps both: the offline version becomes a separate note beside it.
+async function syncOutbox() {
+  if (S.syncing) return; S.syncing = true;
+  const synced = [], conflicts = [], failed = [];
+  try {
+    for (const it of await DB.all("outbox")) {
+      if (it.pid === S.pid && S.doc?.handle === it.handle && S.dirty) continue; // the editor's own save covers it
+      let r;
+      try { r = await fetch("/api/docs/" + it.handle, { method: "PUT", headers: { "Content-Type": "application/json", "X-Project": it.pid }, body: JSON.stringify({ text: it.text, base: it.base, offline: true }) }); }
+      catch { setOffline(true); break; }
+      if (DOWN.includes(r.status)) { setOffline(true); break; }
+      setOffline(false);
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) { failed.push(`${it.name}: ${d.detail || r.statusText}`); continue; }
+      await DB.del("outbox", outKey(it.handle, it.pid));
+      synced.push(it);
+      if (d.conflict) conflicts.push(`"${it.name}" was changed on the NAS while you were offline, so your offline version was saved next to it as "${d.copyName}".`);
+      else await DB.put("cache", cacheKey("/api/docs/" + it.handle, it.pid), { ...(await DB.get("cache", cacheKey("/api/docs/" + it.handle, it.pid)) || {}), handle: it.handle, text: it.text, hash: d.hash });
+      if (it.pid === S.pid && S.doc?.handle === it.handle && !S.dirty) {
+        if (d.conflict) await openDoc(it.handle); else S.doc.hash = d.hash;
+      }
+    }
+  } finally { S.syncing = false; }
+  updateOfflineBanner();
+  if (synced.length && S.project) { await load().catch(() => {}); toast(`Synced ${synced.length} offline edit${synced.length > 1 ? "s" : ""}`); }
+  if (conflicts.length) alert(conflicts.join("\n\n") + "\n\nNothing was lost. Compare the two and keep what you want.");
+  if (failed.length) $("#offBanner").textContent = "Couldn't sync yet: " + failed.join("; "), $("#offBanner").hidden = false;
+}
+window.addEventListener("online", () => syncOutbox());
+document.addEventListener("visibilitychange", () => { if (!document.hidden) syncOutbox(); });
+setInterval(async () => { if ((await DB.all("outbox")).length) syncOutbox(); }, 20000);
 function toast(msg) { $("#saveState").textContent = msg; }
 
 // ------------------------------------------------------------- dialogs
@@ -171,10 +279,12 @@ const ed = $("#editor");
 function closeDoc() { S.doc = null; ed.value = ""; ed.disabled = true; $("#docTitle").value = ""; renderInfo(); renderHl?.(); }
 async function openDoc(h, line) {
   const d = await api("GET", "/api/docs/" + h);
+  const pending = await DB.get("outbox", outKey(h));
+  if (pending) { d.text = pending.text; d.hash = pending.base; }
   S.doc = d; S.dirty = false;
   $("#docTitle").value = findNode(h)?.name || "";
   ed.disabled = false; ed.value = d.text; ed.readOnly = d.readOnly;
-  toast(d.readOnly ? "Read-only" : "");
+  toast(d.readOnly ? "Read-only" : pending ? "Edited offline, waiting to sync" : "");
   if (line) {
     const pos = d.text.split("\n").slice(0, line - 1).join("\n").length + 1;
     ed.focus(); ed.setSelectionRange(pos, pos);
@@ -340,9 +450,18 @@ window.addEventListener("beforeunload", e => { if (S.dirty) { save(); e.preventD
 async function save() {
   if (!S.doc || !S.dirty || S.saving) return;
   S.saving = true; clearTimeout(saveTimer);
-  const text = ed.value, h = S.doc.handle;
+  const text = ed.value, h = S.doc.handle, base = S.doc.hash;
   try {
-    const r = await api("PUT", "/api/docs/" + h, { text });
+    const r = await api("PUT", "/api/docs/" + h, { text, base });
+    await DB.del("outbox", outKey(h));
+    if (r.conflict) {
+      S.dirty = false;
+      alert(`"${findNode(h)?.name}" was changed somewhere else (another device or the desktop app) since you opened it.\n\nYour version was saved next to it as "${r.copyName}". Nothing was lost; it's open now so you can carry on.`);
+      await load(); await select(r.copy); updateOfflineBanner();
+      return;
+    }
+    if (S.doc?.handle === h) S.doc.hash = r.hash;
+    DB.put("cache", cacheKey("/api/docs/" + h), { ...S.doc, text, hash: r.hash });
     if (S.doc?.handle === h && ed.value === text) S.dirty = false;
     toast("Saved " + new Date().toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"}));
     renderProgress(r.novelWords); S.liveWords = r.novelWords;
@@ -350,7 +469,15 @@ async function save() {
     S.index = await api("GET", "/api/index");
     refreshHud();
     renderTree(); renderInfo();
-  } catch (e) { toast("Not saved: " + e.message); }
+  } catch (e) {
+    if (S.offline) {
+      const prev = await DB.get("outbox", outKey(h));
+      await DB.put("outbox", outKey(h), { pid: S.pid, handle: h, name: findNode(h)?.name || "Untitled", text, base: prev ? prev.base : base, time: Date.now() });
+      if (S.doc?.handle === h && ed.value === text) S.dirty = false;
+      toast("Saved offline " + new Date().toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"}));
+      updateOfflineBanner();
+    } else toast("Not saved: " + e.message);
+  }
   finally { S.saving = false; if (S.dirty) saveTimer = setTimeout(save, 1500); }
 }
 function countWords(t) {
@@ -677,6 +804,7 @@ function tickSprint() {
   step(); sprintTick = setInterval(step, 1000);
 }
 async function resumeSprint() {
+  if (S.offline) return;
   try { const g = await api("GET", "/api/goals"); if (g.activeSprint) { S.sprint = { ...g.activeSprint, end: new Date(g.activeSprint.started).getTime() + g.activeSprint.minutes * 60000 }; tickSprint(); } } catch {}
 }
 
@@ -836,13 +964,15 @@ setInterval(async () => {
 }, 15000);
 
 function start() {
+  swReg().catch(() => {});
+  navigator.storage?.persist?.().catch(() => {});
   load().catch(async e => {
     if (e === "handled") throw e;
     if (!/No novelWriter projects/.test(e.message)) throw e;
     S.project = { settings: { gamify: true, notify: true }, author: "" };
     $("#projName").textContent = "Scriptorium ▾"; showView("projects");
     return Promise.reject("handled");
-  }).then(() => { S.liveWords = S.project.novelWords; refreshHud(); resumeSprint(); swReg().catch(() => {}); setTimeout(() => pushPrompt().catch(() => {}), 2500); const h = location.hash.slice(1); if (h && document.getElementById("view-" + h)) showView(h); }).catch(e => {
+  }).then(() => { S.liveWords = S.project.novelWords; refreshHud(); resumeSprint(); swReg().catch(() => {}); setTimeout(() => pushPrompt().catch(() => {}), 2500); updateOfflineBanner(); syncOutbox().then(() => setTimeout(prefetchProject, 3000)); const h = location.hash.slice(1); if (h && document.getElementById("view-" + h)) showView(h); }).catch(e => {
     if (e === "handled") return;
     document.body.innerHTML = `<div style="padding:40px;max-width:640px;font-family:system-ui"><h2>Waiting for the project</h2><p>${esc(e.message)}</p><p style="color:#999">Retrying every 10 seconds…</p></div>`;
     setTimeout(() => location.reload(), 10000);

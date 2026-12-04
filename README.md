@@ -98,3 +98,14 @@ The off-site copy is a mirror of the project. Older versions of changed files ar
 - **Can't save, permission denied**: check `PUID`/`PGID` in `docker-compose.yml`. On start, Scriptorium hands any root-owned folders (ones Docker created) back to that user, and logs a warning if it still can't write (`sudo docker logs scriptorium`). As a last resort, set `RUN_AS_ROOT: "true"`.
 - **Tailscale doesn't connect**: check the logs with `sudo docker logs scriptorium-tailscale`. Auth keys expire, so if the first start was late, make a new key, delete the contents of `tailscale/state`, and start it again.
 - **To add a password**: set `APP_PASSWORD` in `docker-compose.yml`.
+
+## Offline mode
+
+Scriptorium keeps working without a connection to the NAS (on a train, on a plane, when Tailscale drops):
+
+- The app itself and every document in the open project are kept on the device. They refresh every few minutes while you're online.
+- Saves made offline are kept on the device. A blue bar says so, and they sync as soon as the NAS can be reached again.
+- If a chapter was changed on the NAS (or on another device, or in the desktop app) while you were offline, nothing is overwritten. Your offline version is saved next to it as a note called "<name> (offline edit <date>)", and you can compare the two.
+- Creating, renaming or moving documents, goals and backups need a connection.
+
+Open each project once while online on a device before relying on it offline. On iPhone, use the Home Screen app, because Safari can clear the offline copy of sites you haven't visited for a week.
