@@ -615,7 +615,13 @@ app.mount("/static", StaticFiles(directory=os.path.join(HERE, "static")), name="
 
 @app.get("/")
 def index_page():
-    return FileResponse(os.path.join(HERE, "static", "index.html"))
+    """The page, with version numbers on the script and styles so browsers never use stale copies."""
+    static = os.path.join(HERE, "static")
+    html = open(os.path.join(static, "index.html"), encoding="utf-8").read()
+    for f in ("app.js", "style.css"):
+        v = int(os.path.getmtime(os.path.join(static, f)))
+        html = html.replace(f"/static/{f}", f"/static/{f}?v={v}")
+    return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/healthz")

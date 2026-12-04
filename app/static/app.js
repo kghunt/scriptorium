@@ -599,7 +599,7 @@ setInterval(async () => {
 }, 15000);
 
 function start() {
-  load().then(() => { S.liveWords = S.project.novelWords; refreshHud(); resumeSprint(); swReg().then(() => setTimeout(pushPrompt, 2500)).catch(() => {}); const h = location.hash.slice(1); if (h && document.getElementById("view-" + h)) showView(h); }).catch(e => {
+  load().then(() => { S.liveWords = S.project.novelWords; refreshHud(); resumeSprint(); swReg().catch(() => {}); setTimeout(() => pushPrompt().catch(() => {}), 2500); const h = location.hash.slice(1); if (h && document.getElementById("view-" + h)) showView(h); }).catch(e => {
     document.body.innerHTML = `<div style="padding:40px;max-width:640px;font-family:system-ui"><h2>Waiting for the project</h2><p>${esc(e.message)}</p><p style="color:#999">Retrying every 10 seconds…</p></div>`;
     setTimeout(() => location.reload(), 10000);
   });
