@@ -66,13 +66,16 @@ async function offlineFallback(method, path) {
 
 function setOffline(v) {
   const was = S.offline; S.offline = v;
+  document.body.classList.toggle("offline", !!v);
   if (was && !v) syncOutbox();
   if (was !== v) updateOfflineBanner();
 }
 async function updateOfflineBanner() {
   const n = (await DB.all("outbox")).length, b = $("#offBanner");
   const ch = n === 1 ? "1 chapter" : `${n} chapters`;
-  if (S.offline) b.textContent = "Offline. Your writing is kept on this device and syncs when the NAS is back." + (n ? ` ${ch} waiting.` : "");
+  $("#hudOff").hidden = !S.offline;
+  $("#hudOff").textContent = n ? `Offline · ${n} waiting` : "Offline";
+  if (S.offline) b.innerHTML = `<b>Offline: can't reach the NAS.</b> <span>Your writing is saved on this device and syncs when you're back. Word counts and goals update after it syncs.${n ? ` ${ch} waiting.` : ""}</span>`;
   else if (n) b.textContent = `Back online: syncing ${ch} edited offline…`;
   b.hidden = !S.offline && !n; b.classList.toggle("sync", !S.offline);
 }
@@ -474,7 +477,7 @@ async function save() {
       const prev = await DB.get("outbox", outKey(h));
       await DB.put("outbox", outKey(h), { pid: S.pid, handle: h, name: findNode(h)?.name || "Untitled", text, base: prev ? prev.base : base, time: Date.now() });
       if (S.doc?.handle === h && ed.value === text) S.dirty = false;
-      toast("Saved offline " + new Date().toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"}));
+      toast("Saved locally " + new Date().toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"}));
       updateOfflineBanner();
     } else toast("Not saved: " + e.message);
   }
@@ -656,6 +659,7 @@ async function renderGoals() {
   const lvl = w => !w ? "" : w < maxHeat * .25 ? "l1" : w < maxHeat * .5 ? "l2" : w < maxHeat * .75 ? "l3" : "l4";
   const earned = g.achievements.filter(a => a.earned), locked = g.achievements.filter(a => !a.earned);
   $("#goals").innerHTML = `
+    ${S.offline ? `<div class="offnote">You're offline, so these are the figures from the last time Scriptorium reached the NAS. Words written offline count once they sync.</div>` : ""}
     ${g.nudge && g.gamify ? `<div class="nudge">${esc(g.nudge)}</div>` : ""}
     <div class="goalcards">
       ${goalCard("today", g.today, g.targets.daily)}
