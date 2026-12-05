@@ -135,6 +135,15 @@ dialog{background:var(--panel);color:var(--text);border:1px solid var(--line);bo
 dialog::backdrop{background:#0008}
 dialog menu{display:flex;justify-content:flex-end;gap:8px;padding:0;margin:16px 0 0}
 #dlgBody input,#dlgBody select{width:100%}
+.exform{display:grid;gap:10px;min-width:min(420px,80vw)}
+.exform label{display:grid;gap:4px}
+#dlgBody .exchk,#dlgBody .exdoc{display:flex;align-items:center;gap:8px}
+#dlgBody .exchk input,#dlgBody .exlist input{width:auto;margin:0}
+.exsel{align-items:center;gap:6px}.exsel span{flex:1;color:var(--muted);font-size:13px}.exsel button{padding:2px 10px;font-size:12px}
+.exlist{max-height:45vh;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:6px 8px;display:grid;gap:4px}
+.exdoc{padding-left:calc(var(--d) * 16px);font-size:14px;cursor:pointer}
+.exfolder{padding-left:calc(var(--d) * 16px);font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin-top:6px}
+.exhint{font-size:12px;margin:0}
 
 @media (max-width:900px){
   #info{display:none}
@@ -148,6 +157,7 @@ dialog menu{display:flex;justify-content:flex-end;gap:8px;padding:0;margin:16px 
 
 #hud{display:flex;align-items:center;gap:12px;font-size:13px;white-space:nowrap}
 #hud>span{display:flex;align-items:center;gap:5px;cursor:pointer}
+#hud>span[hidden]{display:none}
 #hudStreak.cold{filter:grayscale(1);opacity:.6}
 #hudLevel{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:1px 8px;color:var(--accent)}
 #hudSprint{color:var(--accent2);font-variant-numeric:tabular-nums}

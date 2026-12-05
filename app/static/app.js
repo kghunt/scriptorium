@@ -245,7 +245,56 @@ $("#tTrash").onclick = () => guard(async () => {
   if (S.doc?.handle === n.handle) closeDoc();
   await load();
 });
+$("#tExport").onclick = () => exportDialog();
 const narrow = () => matchMedia("(max-width:900px)").matches;
+
+// ------------------------------------------------------------- export
+async function exportDialog() {
+  if (S.offline) return alert("Exporting needs a connection to the NAS.");
+  if (S.dirty) await save();
+  const rows = [];
+  const walk = (nodes, d) => nodes.forEach(n => {
+    if (n.type === "FILE") {
+      if (n.layout === "DOCUMENT" && n.active !== false)
+        rows.push(`<label class="exdoc" style="--d:${d}"><input type="checkbox" value="${n.handle}" checked> ${esc(n.name)}</label>`);
+    } else rows.push(`<div class="exfolder" style="--d:${d}">${esc(n.name)}</div>`);
+    walk(n.children, d + 1);
+  });
+  S.project.tree.filter(r => r.class === "NOVEL").forEach(r => walk(r.children, 0));
+  const pref = JSON.parse(localStorage.getItem("sc_export") || '{"fmt":"docx","number":true}');
+  $("#dlgOk").textContent = "Export";
+  const d = await ask("Export", `
+    <div class="exform">
+      <label>Format <select id="exFmt">${[["docx", "Word (.docx)"], ["pdf", "PDF"], ["md", "Markdown (.md)"], ["txt", "Plain text (.txt)"]]
+        .map(([v, l]) => `<option value="${v}" ${pref.fmt === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>
+      <label class="exchk"><input type="checkbox" id="exNum" ${pref.number ? "checked" : ""}> Number chapters (Chapter 1, Chapter 2…)</label>
+      <div class="row exsel"><span>Chapters to include</span><button type="button" id="exAll">All</button><button type="button" id="exNone">None</button></div>
+      <div class="exlist">${rows.join("") || "<p class='muted'>No manuscript documents yet.</p>"}</div>
+      <p class="muted exhint">Synopses, tags, comments and notes are left out. Each chapter starts on a new page.</p>
+    </div>`);
+  $("#dlgOk").textContent = "OK";
+  if (!d) return;
+  const fmtSel = $("#exFmt").value, number = $("#exNum").checked;
+  const all = $$(".exlist input"), on = all.filter(c => c.checked).map(c => c.value);
+  localStorage.setItem("sc_export", JSON.stringify({ fmt: fmtSel, number }));
+  if (!on.length) return alert("Tick at least one chapter to export.");
+  const q = new URLSearchParams({ fmt: fmtSel, number: number ? 1 : 0, docs: on.length === all.length ? "" : on.join(",") });
+  toast("Exporting…");
+  try {
+    const r = await fetch("/api/export?" + q, { headers: { "X-Project": S.pid } });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
+    const cd = r.headers.get("Content-Disposition") || "";
+    const m = cd.match(/filename\*=UTF-8''([^;]+)/) || cd.match(/filename="([^"]+)"/);
+    const name = m ? decodeURIComponent(m[1]) : "manuscript." + fmtSel;
+    const url = URL.createObjectURL(await r.blob());
+    const a = document.createElement("a"); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    toast("Exported " + name);
+  } catch (e) { toast(""); alert("Export failed: " + (e.message === "Failed to fetch" ? "can't reach the NAS." : e.message)); }
+}
+document.addEventListener("click", e => {
+  if (e.target.id === "exAll" || e.target.id === "exNone") $$(".exlist input").forEach(c => c.checked = e.target.id === "exAll");
+});
 
 // Phones: when the on-screen keyboard opens, shrink the app to the visible area,
 // and move the formatting bar to sit just above the keyboard.
@@ -549,7 +598,7 @@ async function showView(v) {
 async function renderOutline() {
   const rows = await api("GET", "/api/outline");
   const asTable = localStorage.getItem("sc_outline") === "table" && !narrow();
-  const toggle = narrow() ? "" : `<div class="row" style="justify-content:flex-end;margin:-6px 0 10px"><button id="olToggle">${asTable ? "Card view" : "Table view"}</button></div>`;
+  const toggle = `<div class="row" style="justify-content:flex-end;gap:8px;margin:-6px 0 10px"><button class="olExport">⤓ Export…</button>${narrow() ? "" : `<button id="olToggle">${asTable ? "Card view" : "Table view"}</button>`}</div>`;
   const words = r => `${fmt(r.words)}${r.target ? ` / ${fmt(r.target)}` : ""} words`;
   const bar = r => r.target ? `<div class="bar"><div style="width:${pct(r.words, r.target)}%"></div></div>` : "";
   if (asTable) {
@@ -572,6 +621,7 @@ async function renderOutline() {
         <div class="olfoot"><span>${words(r)}</span>${r.todos ? `<span>☑ ${r.todos} to-do${r.todos > 1 ? "s" : ""}</span>` : ""}</div>${bar(r)}
       </div>`).join("")}</div>`).join("");
   }
+  $$(".olExport").forEach(b => b.onclick = exportDialog);
   $("#olToggle") && ($("#olToggle").onclick = () => { localStorage.setItem("sc_outline", asTable ? "cards" : "table"); renderOutline(); });
 }
 

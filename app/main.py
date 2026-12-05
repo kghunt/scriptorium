@@ -13,7 +13,7 @@ import time
 from push import Push
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -23,6 +23,7 @@ from nwproject import CLASS_LABELS, Project, ReadOnlyError
 from contextvars import ContextVar
 
 import projects as projlib
+import export as exporter
 
 # One top-level folder holds all your projects. (PROJECT_DIR is still accepted for older setups.)
 PROJECTS_DIR = os.environ.get("PROJECTS_DIR", "/projects")
@@ -259,6 +260,34 @@ def delete_item(handle: str):
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
     return {"ok": True}
+
+
+# ------------------------------------------------------------------ export
+@app.get("/api/export")
+def export_manuscript(fmt: str = "docx", docs: str = "", number: int = 1):
+    """The manuscript (or the chosen chapters) as one Word, PDF, Markdown or text file."""
+    if fmt not in exporter.FORMATS:
+        raise HTTPException(400, "Format must be docx, pdf, md or txt")
+    p = P()
+    info = p.info()
+    wanted = {h for h in docs.split(",") if h}
+    texts, picked = [], 0
+    for _cls, n in p.ordered_files("NOVEL"):
+        if n.get("layout") != "DOCUMENT" or n.get("active") is False:
+            continue
+        inc = not wanted or n["handle"] in wanted
+        picked += inc
+        texts.append((p.read_doc(n["handle"])[1], inc))
+    if not picked:
+        raise HTTPException(400, "Nothing to export: tick at least one chapter")
+    data = exporter.build(fmt, texts, info.get("name") or "Manuscript", info.get("author") or "", bool(number))
+    mime, ext = exporter.FORMATS[fmt]
+    name = (info.get("name") or "Manuscript") + ("" if not wanted or picked == len(texts) else " (excerpt)")
+    safe = re.sub(r"[^A-Za-z0-9 ._()-]", "", name).strip() or "Manuscript"
+    from urllib.parse import quote
+    return Response(data, media_type=mime, headers={
+        "Content-Disposition": f"attachment; filename=\"{safe}.{ext}\"; filename*=UTF-8''{quote(name)}.{ext}",
+        "Cache-Control": "no-store"})
 
 
 # ------------------------------------------------------------------ documents

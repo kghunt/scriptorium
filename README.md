@@ -109,3 +109,7 @@ Scriptorium keeps working without a connection to the NAS (on a train, on a plan
 - Creating, renaming or moving documents, goals and backups need a connection.
 
 Open each project once while online on a device before relying on it offline. On iPhone, use the Home Screen app, because Safari can clear the offline copy of sites you haven't visited for a week.
+
+## Exporting
+
+Use **⤓ Export** in the sidebar, or **Export…** on the Outline page. Choose Word (.docx), PDF, Markdown or plain text, and tick the chapters to include. You get one file, with each chapter on a new page and a centred `*  *  *` between scenes. Synopses, tags, comments and notes are left out. Chapters keep their whole-book numbers in an excerpt, and `##!` chapters such as a prologue aren't numbered.

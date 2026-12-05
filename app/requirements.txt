@@ -1,3 +1,5 @@
 fastapi==0.115.6
 uvicorn==0.34.0
 pywebpush==2.5.0
+python-docx==1.2.0
+reportlab==5.1.3
