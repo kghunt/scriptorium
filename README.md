@@ -110,6 +110,9 @@ Scriptorium keeps working without a connection to the NAS (on a train, on a plan
 
 Open each project once while online on a device before relying on it offline. On iPhone, use the Home Screen app, because Safari can clear the offline copy of sites you haven't visited for a week.
 
-## Exporting
+## Viewing and exporting
+
+Tap **👁** on a chapter to read it laid out as it will be in the book, without the markup. Tap **Aa** to switch between a dark and a light page, and **✎ Edit** to go back to editing. In the Export dialog, **👁 View** shows any set of chapters the same way.
+
 
 Use **⤓ Export** in the sidebar, or **Export…** on the Outline page. Choose Word (.docx), PDF, Markdown or plain text, and tick the chapters to include. You get one file, with each chapter on a new page and a centred `*  *  *` between scenes. Synopses, tags, comments and notes are left out. Chapters keep their whole-book numbers in an excerpt, and `##!` chapters such as a prologue aren't numbered.

@@ -290,6 +290,27 @@ def export_manuscript(fmt: str = "docx", docs: str = "", number: int = 1):
         "Cache-Control": "no-store"})
 
 
+@app.get("/api/preview")
+def preview(docs: str = "", number: int = 1):
+    """Chapters laid out as they'd read in the book, for the in-app reader."""
+    p = P()
+    wanted = {h for h in docs.split(",") if h}
+    texts, first, seen = [], None, set()
+    for _cls, n in p.ordered_files("NOVEL"):
+        if n.get("layout") != "DOCUMENT" or n.get("active") is False:
+            continue
+        inc = not wanted or n["handle"] in wanted
+        first = first or (n["handle"] if inc else None)
+        seen.add(n["handle"])
+        texts.append((p.read_doc(n["handle"])[1], inc))
+    # notes and documents outside the manuscript: shown on their own, after the chapters
+    for h in wanted - seen:
+        texts.append((p.read_doc(h)[1], True))
+        first = first or h
+    blocks = exporter.parse(texts, bool(number))
+    return {"html": exporter.to_html(blocks), "title": p.info().get("name"), "first": first}
+
+
 # ------------------------------------------------------------------ documents
 @app.get("/api/docs/{handle}")
 def get_doc(handle: str):

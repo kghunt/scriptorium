@@ -144,6 +144,28 @@ dialog menu{display:flex;justify-content:flex-end;gap:8px;padding:0;margin:16px 
 .exdoc{padding-left:calc(var(--d) * 16px);font-size:14px;cursor:pointer}
 .exfolder{padding-left:calc(var(--d) * 16px);font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin-top:6px}
 .exhint{font-size:12px;margin:0}
+#exView{margin-right:auto;order:-1}
+/* reader */
+#reader{position:fixed;inset:0;z-index:60;background:var(--bg);overflow:auto;-webkit-overflow-scrolling:touch}
+#reader[hidden]{display:none}
+.rd-bar{position:sticky;top:0;display:flex;align-items:center;gap:8px;padding:8px 12px;padding-top:calc(8px + env(safe-area-inset-top));background:var(--panel);border-bottom:1px solid var(--line);z-index:1}
+.rd-bar span{flex:1;font-family:var(--serif);font-size:16px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#rdBody{max-width:36em;margin:0 auto;padding:30px 22px 120px;font-family:var(--serif);font-size:19px;line-height:1.65;color:var(--text)}
+#rdBody p{margin:0;text-indent:1.4em;text-align:justify;hyphens:auto;-webkit-hyphens:auto}
+#rdBody p.first,#rdBody p.center,#rdBody p.right{text-indent:0}
+#rdBody p.center{text-align:center}#rdBody p.right{text-align:right}
+#rdBody .rd-sep{text-align:center;text-indent:0;margin:1.2em 0;color:var(--muted)}
+#rdBody .rd-title{font-weight:normal;text-align:center;font-size:2.2em;margin:2em 0 1em}
+#rdBody .rd-part{font-weight:normal;text-align:center;font-size:1.6em;margin:3em 0 2em;padding-top:1.5em;border-top:1px solid var(--line)}
+#rdBody .rd-chapter{font-weight:normal;text-align:center;font-size:1.5em;margin:2.5em 0 1.4em}
+#rdBody .rd-chapter:first-child,#rdBody .rd-part:first-child,#rdBody .rd-title:first-child{margin-top:.5em;border-top:none}
+#rdBody .rd-chapter small{display:block;font-size:.55em;letter-spacing:.12em;text-transform:uppercase;color:var(--muted);margin-bottom:.4em}
+body.rd-light #reader{background:#f4efe4}
+body.rd-light #rdBody{color:#22201c}
+body.rd-light .rd-bar{background:#e9e2d3;border-color:#d6ccb8;color:#22201c}
+body.rd-light .rd-bar button{background:#f7f2e8;color:#22201c;border-color:#d6ccb8}
+body.rd-light #rdBody .rd-sep,body.rd-light #rdBody .rd-chapter small{color:#7a7266}
+@media (max-width:600px){#rdBody{font-size:18px;padding:22px 18px 100px}}
 
 @media (max-width:900px){
   #info{display:none}

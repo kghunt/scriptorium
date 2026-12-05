@@ -64,6 +64,7 @@
     <div id="edHead">
       <input id="docTitle" readonly>
       <span id="saveState"></span>
+      <button id="viewBtn" class="icon" title="View this chapter as it will read">👁</button>
       <button id="focusBtn" class="icon" title="Focus mode">⤢</button>
     </div>
     <div id="fmtBar" role="toolbar" aria-label="Formatting">
@@ -129,6 +130,7 @@
 <dialog id="dlg"><form method="dialog" id="dlgForm"><h3 id="dlgTitle"></h3><div id="dlgBody"></div>
 <menu><button value="cancel" formnovalidate>Cancel</button><button value="ok" id="dlgOk">OK</button></menu></form></dialog>
 <div id="toasts"></div>
+<div id="reader" hidden><div class="rd-bar"><span id="rdTitle"></span><button id="rdTheme" title="Light or dark page">Aa</button><button id="rdEdit" title="Edit this chapter">✎ Edit</button><button id="rdClose" title="Close">✕</button></div><article id="rdBody" lang="en-GB"></article></div>
 <script src="/static/app.js"></script>
 </body>
 </html>

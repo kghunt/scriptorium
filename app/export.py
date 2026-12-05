@@ -354,6 +354,38 @@ def to_text(blocks: list[Block]) -> str:
     return "\n\n".join(out).strip() + "\n"
 
 
+def to_html(blocks: list[Block]) -> str:
+    """An HTML fragment for reading inside the app."""
+    TAG = {"b": "strong", "i": "em", "s": "s", "u": "u", "sup": "sup", "sub": "sub"}
+
+    def h(text):
+        out = []
+        for t, f in runs(text):
+            t = t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            for k in sorted(f):
+                t = f"<{TAG[k]}>{t}</{TAG[k]}>"
+            out.append(t)
+        return "".join(out)
+
+    out = []
+    for b in blocks:
+        if b.kind == "title":
+            out.append(f'<h1 class="rd-title">{h(b.text)}</h1>')
+        elif b.kind == "part":
+            out.append(f'<h1 class="rd-part">{h(b.text)}</h1>')
+        elif b.kind == "chapter":
+            lab = f'<small>{b.label}</small>' if b.label else ""
+            out.append(f'<h2 class="rd-chapter">{lab}{h(b.text)}</h2>')
+        elif b.kind == "scene":
+            out.append('<p class="rd-sep">*&nbsp;&nbsp;*&nbsp;&nbsp;*</p>')
+        elif b.kind == "vspace":
+            out.append(f'<div style="height:{1.7 * b.n}em"></div>')
+        elif b.kind == "para":
+            cls = " ".join(c for c in (("first" if b.first else ""), (b.align if b.align != "left" else "")) if c)
+            out.append(f'<p class="{cls}">' + "<br>".join(h(x) for x in b.lines) + "</p>")
+    return "\n".join(out)
+
+
 FORMATS = {
     "docx": ("application/vnd.openxmlformats-officedocument.wordprocessingml.document", "docx"),
     "pdf": ("application/pdf", "pdf"),

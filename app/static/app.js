@@ -248,6 +248,28 @@ $("#tTrash").onclick = () => guard(async () => {
 $("#tExport").onclick = () => exportDialog();
 const narrow = () => matchMedia("(max-width:900px)").matches;
 
+// ------------------------------------------------------------- reader
+async function viewDocs(handles, label) {
+  if (S.dirty) await save();
+  const num = JSON.parse(localStorage.getItem("sc_export") || '{"number":true}').number !== false;
+  let r;
+  try { r = await api("GET", "/api/preview?" + new URLSearchParams({ docs: handles.join(","), number: num ? 1 : 0 })); }
+  catch (e) { return alert(e.message); }
+  $("#rdTitle").textContent = label || r.title || "";
+  $("#rdBody").innerHTML = r.html || "<p class='muted'>Nothing to show yet.</p>";
+  S.readerDoc = handles.length === 1 ? handles[0] : r.first;
+  $("#rdEdit").hidden = !S.readerDoc;
+  document.body.classList.toggle("rd-light", localStorage.getItem("sc_reader") === "light");
+  $("#reader").hidden = false; $("#reader").scrollTop = 0;
+}
+$("#rdClose").onclick = () => { $("#reader").hidden = true; };
+$("#rdEdit").onclick = () => { $("#reader").hidden = true; if (S.readerDoc) select(S.readerDoc); };
+$("#rdTheme").onclick = () => {
+  const light = !document.body.classList.contains("rd-light");
+  document.body.classList.toggle("rd-light", light); localStorage.setItem("sc_reader", light ? "light" : "dark");
+};
+document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("#reader").hidden) $("#reader").hidden = true; });
+
 // ------------------------------------------------------------- export
 async function exportDialog() {
   if (S.offline) return alert("Exporting needs a connection to the NAS.");
@@ -268,7 +290,7 @@ async function exportDialog() {
       <label>Format <select id="exFmt">${[["docx", "Word (.docx)"], ["pdf", "PDF"], ["md", "Markdown (.md)"], ["txt", "Plain text (.txt)"]]
         .map(([v, l]) => `<option value="${v}" ${pref.fmt === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>
       <label class="exchk"><input type="checkbox" id="exNum" ${pref.number ? "checked" : ""}> Number chapters (Chapter 1, Chapter 2…)</label>
-      <div class="row exsel"><span>Chapters to include</span><button type="button" id="exAll">All</button><button type="button" id="exNone">None</button></div>
+      <div class="row exsel"><span>Chapters to include</span><button type="button" id="exView">👁 View</button><button type="button" id="exAll">All</button><button type="button" id="exNone">None</button></div>
       <div class="exlist">${rows.join("") || "<p class='muted'>No manuscript documents yet.</p>"}</div>
       <p class="muted exhint">Synopses, tags, comments and notes are left out. Each chapter starts on a new page.</p>
     </div>`);
@@ -293,6 +315,14 @@ async function exportDialog() {
   } catch (e) { toast(""); alert("Export failed: " + (e.message === "Failed to fetch" ? "can't reach the NAS." : e.message)); }
 }
 document.addEventListener("click", e => {
+  if (e.target.id === "exView") {
+    const on = $$(".exlist input").filter(c => c.checked).map(c => c.value);
+    if (!on.length) return alert("Tick at least one chapter to view.");
+    localStorage.setItem("sc_export", JSON.stringify({ fmt: $("#exFmt").value, number: $("#exNum").checked }));
+    $("#dlgOk").textContent = "OK"; $("#dlg").close("cancel");
+    viewDocs(on, on.length === $$(".exlist input").length ? null : `${on.length} chapter${on.length > 1 ? "s" : ""}`);
+    return;
+  }
   if (e.target.id === "exAll" || e.target.id === "exNone") $$(".exlist input").forEach(c => c.checked = e.target.id === "exAll");
 });
 
@@ -552,6 +582,7 @@ function updateCount() {
   $("#iTargetFill").style.width = t ? Math.min(100, w / t * 100) + "%" : "0";
   $("#iTarget").textContent = t ? `${fmt(w)} of ${fmt(t)} words` : "No target. Add a line like: % Target: 3600 words";
 }
+$("#viewBtn").onclick = () => { if (S.doc) viewDocs([S.doc.handle], findNode(S.doc.handle)?.name); };
 $("#focusBtn").onclick = () => document.body.classList.toggle("focus");
 
 // ------------------------------------------------------------- info panel
