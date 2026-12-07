@@ -710,7 +710,9 @@ class Project:
         with self.lock:
             atomic_write(self._side_path(), json.dumps(data, indent=2))
 
-    def record_progress(self):
+    def record_progress(self, exclude: int = 0):
+        """Today's word count is end - start - excluded. `exclude` is for words that arrived
+        without being written today: pasted or imported text."""
         with self.lock:
             data = self.side()
             total = self.novel_words()
@@ -720,4 +722,8 @@ class Project:
                 prev = [v["end"] for k, v in sorted(h.items()) if k < today]
                 h[today] = {"start": prev[-1] if prev else total, "end": total}
             h[today]["end"] = total
+            if exclude > 0:
+                h[today]["excluded"] = h[today].get("excluded", 0) + exclude
+                if data.get("activeSprint"):
+                    data["activeSprint"]["pasted"] = data["activeSprint"].get("pasted", 0) + exclude
             self.save_side(data)

@@ -104,7 +104,7 @@ async function syncOutbox() {
     for (const it of await DB.all("outbox")) {
       if (it.pid === S.pid && S.doc?.handle === it.handle && S.dirty) continue; // the editor's own save covers it
       let r;
-      try { r = await fetch("/api/docs/" + it.handle, { method: "PUT", headers: { "Content-Type": "application/json", "X-Project": it.pid }, body: JSON.stringify({ text: it.text, base: it.base, offline: true }) }); }
+      try { r = await fetch("/api/docs/" + it.handle, { method: "PUT", headers: { "Content-Type": "application/json", "X-Project": it.pid }, body: JSON.stringify({ text: it.text, base: it.base, offline: true, pasted: it.pasted || 0 }) }); }
       catch { setOffline(true); break; }
       if (DOWN.includes(r.status)) { setOffline(true); break; }
       setOffline(false);
@@ -686,7 +686,10 @@ async function save() {
   S.saving = true; clearTimeout(saveTimer);
   const text = ed.value, h = S.doc.handle, base = S.doc.hash;
   try {
-    const r = await api("PUT", "/api/docs/" + h, { text, base });
+    const pasted = S.pasted || 0; S.pasted = 0;
+    let r;
+    try { r = await api("PUT", "/api/docs/" + h, { text, base, pasted }); }
+    catch (e) { S.pasted += pasted; throw e; }
     await DB.del("outbox", outKey(h));
     if (r.conflict) {
       S.dirty = false;
@@ -706,7 +709,8 @@ async function save() {
   } catch (e) {
     if (S.offline) {
       const prev = await DB.get("outbox", outKey(h));
-      await DB.put("outbox", outKey(h), { pid: S.pid, handle: h, name: findNode(h)?.name || "Untitled", text, base: prev ? prev.base : base, time: Date.now() });
+      await DB.put("outbox", outKey(h), { pid: S.pid, handle: h, name: findNode(h)?.name || "Untitled", text, base: prev ? prev.base : base, time: Date.now(), pasted: (prev?.pasted || 0) + (S.pasted || 0) });
+      S.pasted = 0;
       if (S.doc?.handle === h && ed.value === text) S.dirty = false;
       toast("Saved locally " + new Date().toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"}));
       updateOfflineBanner();
@@ -714,6 +718,17 @@ async function save() {
   }
   finally { S.saving = false; if (S.dirty) saveTimer = setTimeout(save, 1500); }
 }
+// Text pasted in from elsewhere isn't writing, so it's left out of today's count. Moving your own
+// text around (cut or copy here, then paste) still counts as normal.
+ed.addEventListener("cut", () => { S.clip = ed.value.slice(ed.selectionStart, ed.selectionEnd); });
+ed.addEventListener("copy", () => { S.clip = ed.value.slice(ed.selectionStart, ed.selectionEnd); });
+ed.addEventListener("paste", e => {
+  const t = e.clipboardData?.getData("text/plain") || "";
+  if (!t.trim() || (S.clip && t.trim() === S.clip.trim())) return;
+  const n = countWords(t);
+  if (n >= 15) { S.pasted = (S.pasted || 0) + n; if (S.sprint) S.sprint.pasted = (S.sprint.pasted || 0) + n; }
+});
+
 function countWords(t) {
   let n = 0;
   for (let line of t.split("\n")) {
@@ -937,7 +952,16 @@ async function renderGoals() {
       <label>Whole novel (words)<input type="number" id="gProj" value="${g.projectTarget || ""}" min="0" step="1000"></label>
       <label>Deadline (optional)<input type="date" id="gDead" value="${g.deadline || ""}" title="Leave empty and Scriptorium estimates one from your targets"></label>
       <button>Save targets</button></form>
-    <p class="muted">Give a chapter its own target with a line like <code>% Target: 3600 words</code>.</p>`;
+    <p class="muted">Give a chapter its own target with a line like <code>% Target: 3600 words</code>.</p>
+    <h3>Start afresh</h3>
+    <p class="muted">Text you paste in or import doesn't count as words written. If your counts are off anyway (for example from before this was added), you can reset them. This clears words per day, streaks, XP, level, achievements and past sprints for this project. Your book and your targets aren't touched.</p>
+    <button id="gReset">Reset progress…</button>`;
+  $("#gReset").onclick = () => guard(async () => {
+    if (!confirm("Reset all progress for this project?\n\nWords per day, streaks, XP, level, achievements and sprint history start again from now. Your writing and targets stay as they are.\n\nThis can't be undone.")) return;
+    await api("POST", "/api/progress/reset");
+    S.project = await api("GET", "/api/project"); renderProgress(S.project.novelWords); renderGoals(); refreshHud?.();
+    toast("Progress reset. Counting from now.");
+  });
   $("#goalForm").onsubmit = e => { e.preventDefault(); guard(async () => {
     await api("PUT", "/api/goals", { dailyTarget: +$("#gDay").value || 0, weeklyTarget: +$("#gWeek").value || 0,
       monthlyTarget: +$("#gMonth").value || 0, projectTarget: +$("#gProj").value || 0, deadline: $("#gDead").value || "" });
@@ -1049,7 +1073,7 @@ function tickSprint() {
     const mm = String(Math.floor(left / 60000)).padStart(2, "0"), ss = String(Math.floor(left / 1000) % 60).padStart(2, "0");
     hud.hidden = false; hud.textContent = `⏱ ${mm}:${ss}`;
     if ($("#sClock")) $("#sClock").textContent = `${mm}:${ss}`;
-    const words = Math.max(0, (S.liveWords ?? S.project.novelWords) - S.sprint.startWords);
+    const words = Math.max(0, (S.liveWords ?? S.project.novelWords) - S.sprint.startWords - (S.sprint.pasted || 0));
     if ($("#sWords")) { $("#sWords").textContent = fmt(words); $("#sBar").style.width = pct(words, S.sprint.goal) + "%"; }
     if (left <= 0) { clearInterval(sprintTick); if (S.dirty) await save(); guard(finishSprint); }
   };

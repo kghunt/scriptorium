@@ -91,6 +91,10 @@ Zip snapshots on the NAS work straight away. To also copy the project to Google 
 
 The off-site copy is a mirror of the project. Older versions of changed files are kept in a dated `…_old` folder next to it on Drive. Any rclone remote works (OneDrive, Dropbox, another NAS…).
 
+## Word counts and resetting progress
+
+Only words you write count towards your daily goals, streaks, XP and achievements. Text pasted in from elsewhere (15 words or more) and imported files are left out. Moving your own text around with cut and paste counts as normal. To start the counts afresh, use **Reset progress…** at the bottom of the Goals page. It clears words per day, streaks, XP, level, achievements and sprint history for that project, and leaves your book and targets alone.
+
 ## Troubleshooting
 
 - **"Permission denied" or "can't write to /projects":** on UGREEN, accounts are numbered in the order they were made, so yours may not be user 1000. Scriptorium now notices this and runs as the owner of your projects folder automatically (the container log says so). To find your numbers yourself, SSH in and run `id`, or `ls -ln /volume1/` to see who owns the folder, then set `PUID` and `PGID` in `docker-compose.yml` to match.

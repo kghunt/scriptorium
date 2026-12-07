@@ -33,7 +33,7 @@ def _week_start(d: date) -> date:
 
 
 def daily_words(history: dict) -> dict[date, int]:
-    return {date.fromisoformat(k): max(0, v["end"] - v["start"]) for k, v in history.items()}
+    return {date.fromisoformat(k): max(0, v["end"] - v["start"] - v.get("excluded", 0)) for k, v in history.items()}
 
 
 ACHIEVEMENTS = [
@@ -131,7 +131,8 @@ def compute(side: dict, total_words: int, targets: dict, chapters_done: int) -> 
             if mg and ms not in months_hit and sum(v for k, v in words.items() if ms <= k <= d) >= mg:
                 months_hit.add(ms); xp += XP_MONTHLY; earn("monthgoal", d)
             if d.isoformat() in hist:
-                end_total = hist[d.isoformat()]["end"]
+                # the book's size, counted from the last reset (pasted words before it don't count)
+                end_total = hist[d.isoformat()]["end"] - side.get("baseline", {}).get("words", 0)
                 for n, aid in ((10000, "total10k"), (25000, "total25k"), (50000, "total50k"),
                                (75000, "total75k"), (100000, "total100k")):
                     if end_total >= n:

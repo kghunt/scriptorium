@@ -124,7 +124,8 @@ def notify_settings() -> dict:
 
 
 def once(key: str) -> bool:
-    return PUSH.once(f"{PID()}:{key}")
+    resets = P().side().get("resets", 0)          # after a reset, achievements can be announced again
+    return PUSH.once(f"{PID()}:{resets}:{key}" if resets else f"{PID()}:{key}")
 
 
 def notify(title: str, body: str, kind: str | None = None, view: str = "") -> dict:
@@ -444,6 +445,28 @@ def rename_tag(x: RenameTag):
                 docs += 1; refs += hit
                 changed.append({"handle": n["handle"], "hash": _hash(new_body)})
     return {"docs": docs, "refs": refs, "changed": changed}
+
+
+# ------------------------------------------------------------------ resetting progress
+@app.post("/api/progress/reset")
+def reset_progress():
+    """Start words-per-day, streaks, XP, levels, achievements and sprint history afresh from now.
+    The book itself isn't touched."""
+    p = P()
+    with p.lock:
+        total = p.novel_words()
+        chapters = _chapters_done(p)
+        data = p.side()
+        today = date.today().isoformat()
+        data["history"] = {today: {"start": total, "end": total}}
+        data["sprints"] = []
+        data.pop("activeSprint", None)
+        data["seenAchievements"] = []
+        data["chapterDates"] = {}
+        data["baseline"] = {"words": total, "chapters": chapters, "date": today}
+        data["resets"] = data.get("resets", 0) + 1
+        p.save_side(data)
+    return {"ok": True, "baseline": data["baseline"]}
 
 
 # ------------------------------------------------------------------ labels, placing, story dates, tags
@@ -815,8 +838,10 @@ async def import_file(request: Request, parent: str, filename: str, split: int =
     p = P()
     made = []
     with p.lock:
+        before = p.novel_words()
         for name, body in chapters:
             made.append({"handle": p.create(parent, name, "FILE", None, body=body), "name": name})
+        p.record_progress(exclude=max(0, p.novel_words() - before))   # imported words aren't today's writing
     return {"created": made}
 
 
@@ -1131,6 +1156,7 @@ class DocBody(BaseModel):
     text: str
     base: str | None = None      # hash of the version this edit started from
     offline: bool = False        # the edit was made without a connection
+    pasted: int = 0              # words pasted in since the last save: not counted as writing
 
 
 @app.put("/api/docs/{handle}")
@@ -1149,6 +1175,8 @@ def put_doc(handle: str, x: DocBody):
             return {"conflict": True, "copy": copy, "copyName": f"{name} ({label} {when})",
                     "hash": _hash(current), "novelWords": p.novel_words()}
         counts = p.write_doc(handle, x.text)
+        if x.pasted > 0:
+            p.record_progress(exclude=min(x.pasted, counts["words"]))
     try:
         _push_events()
     except Exception:  # noqa: BLE001  never let a notification problem block a save
@@ -1313,7 +1341,7 @@ def _progress() -> dict:
     info = p.info()
     data = p.side()
     total = p.novel_words()
-    done = _chapters_done(p)
+    done = max(0, _chapters_done(p) - data.get("baseline", {}).get("chapters", 0))
     cd = data.setdefault("chapterDates", {})
     changed = False
     for n in range(1, done + 1):
@@ -1436,7 +1464,7 @@ def finish_sprint():
         last = (data.get("sprints") or [None])[-1]
         return {"sprint": last, "newAchievements": [], "alreadyFinished": True}
     s["finished"] = datetime.now().isoformat(timespec="seconds")
-    s["words"] = max(0, P().novel_words() - s["startWords"])
+    s["words"] = max(0, P().novel_words() - s["startWords"] - s.get("pasted", 0))
     s["won"] = bool(s["goal"]) and s["words"] >= s["goal"]
     data.setdefault("sprints", []).append(s)
     P().save_side(data)
