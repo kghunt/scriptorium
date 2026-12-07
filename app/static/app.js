@@ -1078,21 +1078,28 @@ async function renderProjectSettings() {
 // ------------------------------------------------------------- projects
 async function renderProjects() {
   const r = await api("GET", "/api/projects");
-  $("#projects").innerHTML = `<div class="cards">${r.projects.map(p => p.error ? `<div class="card"><h4>${esc(p.name)}</h4><p>${esc(p.error)}</p></div>` : `
+  const first = !r.projects.length;
+  document.body.classList.toggle("firstrun", first);
+  $("#view-projects h2").textContent = first ? "Welcome to Scriptorium" : "Projects";
+  $("#projects").innerHTML = (first ? `<div class="welcome">
+      <p>There are no projects yet. Give your book a title below and Scriptorium will set it up, with folders for the manuscript, characters, plot, locations and a timeline.</p>
+      <p class="muted">Already writing in novelWriter? Copy your project folder (the one containing <code>nwProject.nwx</code>) into the projects folder you set in <code>docker-compose.yml</code> (it's <code>${esc(r.root)}</code> inside the container), then reload this page.</p>
+    </div>` : "") + `<div class="cards">${r.projects.map(p => p.error ? `<div class="card"><h4>${esc(p.name)}</h4><p>${esc(p.error)}</p></div>` : `
     <div class="card proj ${p.id === S.pid ? "cur" : ""}" data-pid="${p.id}"><h4>${esc(p.name)}</h4>
       <div class="tag">${esc(p.folder)}${p.id === S.pid ? " · open now" : ""}</div>
       <p>${fmt(p.words)} words${p.target ? ` of ${fmt(p.target)}` : ""} · ${fmt(p.today)} today</p>
       ${p.target ? `<div class="bar" style="margin-top:8px"><div style="width:${pct(p.words, p.target)}%"></div></div>` : ""}
       <p class="muted" style="font-size:12px">Edited ${esc(p.modified)}${p.settings.gamify ? "" : " · game features off"}${p.settings.notify ? "" : " · notifications off"}${p.readOnly ? " · open in desktop app" : ""}</p></div>`).join("")}</div>
-    <h3>New project</h3>
+    <h3>${first ? "Create your first project" : "New project"}</h3>
     <form class="goalform" id="newProj"><label>Title<input id="npName" required placeholder="My next novel"></label>
-      <label>Author<input id="npAuthor" value="${esc(S.project?.author || "")}"></label>
+      <label>Author<input id="npAuthor" value="${esc(S.project?.author || "")}" placeholder="Your name"></label>
       <label>Target (words)<input type="number" id="npTarget" min="0" step="1000" placeholder="80000"></label>
       <button>Create project</button></form>
-    <p class="muted">Projects live in ${esc(r.root)} on the NAS. Any novelWriter project you put in there shows up here, and new ones open in the novelWriter desktop app too.</p>`;
+    <p class="muted">Projects live in ${esc(r.root)} inside the container (your projects folder from docker-compose.yml). Any novelWriter project you put in there shows up here, and new ones open in the novelWriter desktop app too.</p>`;
   $$(".proj").forEach(el => el.onclick = () => switchProject(el.dataset.pid));
   $("#newProj").onsubmit = e => { e.preventDefault(); guard(async () => {
     const x = await api("POST", "/api/projects", { name: $("#npName").value, author: $("#npAuthor").value, target: +$("#npTarget").value || 0 });
+    if (first) { localStorage.setItem("sc_pid", x.id); location.href = location.pathname + "?p=" + x.id; return; }
     switchProject(x.id);
   }); };
 }

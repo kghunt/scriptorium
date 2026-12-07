@@ -209,6 +209,8 @@ body.rd-light #rdBody .rd-sep,body.rd-light #rdBody .rd-chapter small{color:#7a7
 #hud{display:flex;align-items:center;gap:12px;font-size:13px;white-space:nowrap}
 #hud>span{display:flex;align-items:center;gap:5px;cursor:pointer}
 #hud>span[hidden]{display:none}
+.welcome{max-width:640px;margin-bottom:10px;line-height:1.6}
+body.firstrun #tabs,body.firstrun #hud,body.firstrun #menuBtn,body.firstrun #side,body.firstrun #progress{display:none}
 #hudStreak.cold{filter:grayscale(1);opacity:.6}
 #hudLevel{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:1px 8px;color:var(--accent)}
 #hudSprint{color:var(--accent2);font-variant-numeric:tabular-nums}

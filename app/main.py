@@ -47,7 +47,8 @@ def current_meta() -> dict:
     """The project this request is about (from the X-Project header or ?p=), or the first one."""
     lst = project_list()
     if not lst:
-        raise HTTPException(503, f"No novelWriter projects found in {PROJECTS_DIR}. Create one on the "
+        # 404, not 503: this is a normal first-run state, not the server being down
+        raise HTTPException(404, f"No novelWriter projects found in {PROJECTS_DIR}. Create one on the "
                                  "Projects page, or check the folder in docker-compose.yml.")
     pid = CURRENT.get()
     for p in lst:
