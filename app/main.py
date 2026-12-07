@@ -364,6 +364,47 @@ def replace_all(x: ReplaceBody):
     return {"docs": docs, "replacements": reps, "changed": changed, "novelWords": p.novel_words()}
 
 
+class RenameTag(BaseModel):
+    old: str
+    new: str
+
+
+_REF = re.compile(r"^(@\w+)(\s*:\s*)(.*)$")
+
+
+@app.post("/api/rename-tag")
+def rename_tag(x: RenameTag):
+    """Point every @pov/@char/@plot… reference at a tag's new name."""
+    old, new = x.old.strip(), x.new.strip()
+    if not old or not new or old.lower() == new.lower() and old == new:
+        return {"docs": 0, "refs": 0, "changed": []}
+    p = P()
+    docs = refs = 0
+    changed = []
+    with p.lock:
+        for _cls, n in p.ordered_files():
+            body = p.read_doc(n["handle"])[1]
+            out, hit = [], 0
+            for line in body.split("\n"):
+                m = _REF.match(line)
+                if m and m.group(1).lower() != "@tag":
+                    vals = m.group(3).split(",")
+                    for i, v in enumerate(vals):
+                        name, bar, rest = v.strip().partition("|")
+                        if name.strip().lower() == old.lower():
+                            lead = v[:len(v) - len(v.lstrip())]
+                            vals[i] = lead + new + (bar + rest if bar else "")
+                            hit += 1
+                    line = m.group(1) + m.group(2) + ",".join(vals)
+                out.append(line)
+            if hit:
+                new_body = "\n".join(out)
+                p.write_doc(n["handle"], new_body)
+                docs += 1; refs += hit
+                changed.append({"handle": n["handle"], "hash": _hash(new_body)})
+    return {"docs": docs, "refs": refs, "changed": changed}
+
+
 @app.get("/api/preview")
 def preview(docs: str = "", number: int = 1):
     """Chapters laid out as they'd read in the book, for the in-app reader."""

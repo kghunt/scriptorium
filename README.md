@@ -115,6 +115,10 @@ Open each project once while online on a device before relying on it offline. On
 - **In a chapter:** tap **🔍** or press **Ctrl+F**. Matches are highlighted; Enter and Shift+Enter (or ↑ ↓) step through them. **Aa** matches case and **“ab”** matches whole words only. **⇄** (or **Ctrl+H**) shows Replace: **Replace** changes the current match and moves to the next, and **All** changes every match in the chapter. Ctrl+Z undoes either.
 - **The whole book:** the **Search** tab (or **Book** in the find bar, or **Ctrl+Shift+F**) lists every match in every chapter and note, with its line number. Tap a match to jump to it. Fill in **Replace with** and press **Replace…** to choose which documents to change.
 
+## Renaming a character
+
+On the Characters page, change the **Tag** and save: every `@pov`, `@focus`, `@char` (or any other `@`) reference to the old tag is updated across the book. Change the **Name** and save: Scriptorium offers to find the old name in your story text, so you can check each match and replace it with the Search tab.
+
 ## Viewing and exporting
 
 Tap **👁** on a chapter to read it laid out as it will be in the book, without the markup. Tap **Aa** to switch between a dark and a light page, and **✎ Edit** to go back to editing. In the Export dialog, **👁 View** shows any set of chapters the same way.

@@ -833,8 +833,22 @@ function editChar(c) {
       md += t.dataset.f === "Summary" ? v + "\n\n" : `## ${t.dataset.f}\n\n${v}\n\n`;
     });
     await api("PUT", "/api/docs/" + c.handle, { text: md });
-    if (findNode(c.handle)?.name !== name) await api("PATCH", "/api/items/" + c.handle, { name });
-    await load(); $("#cMsg").textContent = "Saved";
+    const oldName = findNode(c.handle)?.name;
+    if (oldName !== name) await api("PATCH", "/api/items/" + c.handle, { name });
+    let msg = "Saved";
+    if (c.tag && tag && c.tag !== tag) {
+      // the tag changed: move every @pov/@char… reference over to it
+      const r = await api("POST", "/api/rename-tag", { old: c.tag, new: tag });
+      for (const x of r.changed) DB.del("cache", cacheKey("/api/docs/" + x.handle));
+      if (S.doc && r.changed.some(x => x.handle === S.doc.handle) && !S.dirty) await openDoc(S.doc.handle);
+      if (r.refs) msg = `Saved. Updated ${r.refs} reference${r.refs > 1 ? "s" : ""} in ${r.docs} document${r.docs > 1 ? "s" : ""} from @${c.tag} to @${tag}.`;
+    }
+    await load(); $("#cMsg").textContent = msg;
+    c.name = name; c.tag = tag;
+    if (oldName && oldName !== name && confirm(`Also change “${oldName}” to “${name}” in your story text?\n\nYou'll see every match in the book first, and choose which chapters to change.`)) {
+      $("#sQ").value = oldName; $("#sR").value = name; $("#sCase").checked = true; $("#sWord").checked = true; $("#sScope").value = "all";
+      await showView("search"); runSearch();
+    }
   });
 }
 $("#newChar").onclick = () => guard(async () => {
