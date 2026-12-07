@@ -22,9 +22,11 @@
     <button data-view="write" class="on">Write</button>
     <button data-view="search">Search</button>
     <button data-view="outline">Outline</button>
+    <button data-view="plot">Plot</button>
     <button data-view="characters">Characters</button>
     <button data-view="timeline">Timeline</button>
     <button data-view="todos">To-dos</button>
+    <button data-view="stats">Stats</button>
     <button data-view="goals">Goals</button>
     <button data-view="sprint">Sprint</button>
     <button data-view="settings">Settings</button>
@@ -56,7 +58,9 @@
       <button id="tDown" title="Move down">↓</button>
       <button id="tMove" title="Move to another folder">Move</button>
       <button id="tTrash" title="Move to Trash">🗑</button>
-      <button id="tExport" title="Export the manuscript as Word, PDF, Markdown or text">⤓ Export</button>
+      <button id="tExport" title="Export the manuscript as Word, PDF, EPUB, Markdown or text">⤓ Export</button>
+      <button id="tImport" title="Import a Word, Markdown or text file">⤒ Import</button>
+      <button id="tShare" title="Make a read-only link for beta readers">🔗 Share</button>
     </div>
     <div id="tree"></div>
   </aside>
@@ -67,6 +71,7 @@
       <span id="saveState"></span>
       <button id="findBtn" class="icon" title="Find and replace in this chapter (Ctrl+F)">🔍</button>
       <button id="viewBtn" class="icon" title="View this chapter as it will read">👁</button>
+      <button id="infoBtn" class="icon" title="Status, story date, comments and snapshots">ⓘ</button>
       <button id="focusBtn" class="icon" title="Focus mode">⤢</button>
     </div>
     <div id="findBar" hidden>
@@ -98,15 +103,25 @@
       <button data-fmt="todo" title="To-do line">To-do</button>
       <button data-fmt="comment" title="Comment (not part of the book) (Ctrl+/)">Comment</button>
       <button data-fmt="tag" title="Add a tag: POV, character, location…">@ Tag</button>
+      <button id="fmtComment" title="Comment on the selected text">💬</button>
       <button data-fmt="target" title="Word target for this chapter">Target</button>
       <span class="sep"></span>
       <button data-fmt="hl" title="Turn markup highlighting on or off" id="hlBtn">Aa</button>
     </div>
-    <div id="edWrap"><pre id="edHl" aria-hidden="true"></pre><textarea id="editor" spellcheck="true" placeholder="Pick a document from the tree…" disabled></textarea></div>
+    <div id="edWrap"><pre id="edCm" aria-hidden="true"></pre><pre id="edHl" aria-hidden="true"></pre><div id="cmTip" hidden></div><textarea id="editor" spellcheck="true" placeholder="Pick a document from the tree…" disabled></textarea></div>
     <div id="tagMenu" hidden></div>
     <div id="edFoot"><span id="docWords"></span><span id="docTarget"></span><span class="hint">Ctrl+S saves · it also saves automatically</span></div>
   </section>
+  <div id="infoShade"></div>
   <aside id="info" class="view-write-only">
+    <button id="infoClose" class="icon" title="Close">✕</button>
+    <div id="docPanel" hidden>
+      <h3 id="iStatusH">Status</h3><div class="row"><span id="iStatusDot" class="sdot"></span><select id="iStatus"></select></div>
+      <h3>When in the story</h3><input id="iWhen" placeholder="e.g. 2029-03-14 or Year 2, March" autocomplete="off">
+      <h3>Comments <button id="iAddCm" class="mini" title="Comment on the selected text">+ Add</button></h3><div id="iComments" class="muted">—</div>
+      <h3>Snapshots <button id="iSnap" class="mini" title="Save a copy of this document as it is now">+ Take</button></h3><div id="iSnaps" class="muted">—</div>
+      <h3>Document</h3><div class="row wrap"><button id="iSplit" title="Everything after the cursor becomes a new document">Split at cursor</button><button id="iMerge" title="Add the next document in this folder to the end of this one">Merge with next</button></div>
+    </div>
     <h3>Synopsis</h3><p id="iSyn" class="muted">—</p>
     <h3>Target</h3><div class="bar"><div id="iTargetFill"></div></div><p id="iTarget" class="muted">—</p>
     <h3>References</h3><div id="iRefs" class="muted">—</div>
@@ -139,6 +154,8 @@
     </div>
     <div id="sResults"></div>
   </section>
+  <section id="view-plot" class="view"><h2>Plot grid</h2><div id="plot"></div></section>
+  <section id="view-stats" class="view"><h2>Writing statistics</h2><div id="stats"></div></section>
   <section id="view-outline" class="view"><h2>Outline</h2><div id="outline"></div></section>
   <section id="view-characters" class="view"><h2>Characters <button id="newChar">+ New character</button></h2><div id="chars"></div></section>
   <section id="view-timeline" class="view"><h2>Timeline</h2><div id="timeline"></div></section>
@@ -146,12 +163,15 @@
     <form id="todoForm"><input id="todoText" placeholder="Add a to-do…"><select id="todoDoc"><option value="">(no document)</option></select><button>Add</button></form>
     <div id="todoList"></div>
     <h3>Marked in your documents with %TODO:</h3><div id="todoDocs"></div>
+    <h3 id="comments">Open comments</h3><div id="todoComments"></div>
   </section>
   <section id="view-goals" class="view"><h2>Goals</h2><div id="goals"></div></section>
   <section id="view-sprint" class="view"><h2>Writing sprint</h2><div id="sprint"></div></section>
   <section id="view-projects" class="view"><h2>Projects</h2><div id="projects"></div></section>
   <section id="view-settings" class="view">
     <h2>This project</h2><div id="projSettings"></div>
+    <h2 style="margin-top:34px">Status labels</h2><div id="labels"></div>
+    <h2 style="margin-top:34px">Beta reader links</h2><div id="shares"></div>
     <h2 style="margin-top:34px">Notifications</h2><div id="notify"></div>
     <h2 style="margin-top:34px">Backup</h2><div id="backup"></div></section>
 </main>
@@ -160,6 +180,11 @@
 <menu><button value="cancel" formnovalidate>Cancel</button><button value="ok" id="dlgOk">OK</button></menu></form></dialog>
 <div id="toasts"></div>
 <div id="reader" hidden><div class="rd-bar"><span id="rdTitle"></span><button id="rdTheme" title="Light or dark page">Aa</button><button id="rdEdit" title="Edit this chapter">✎ Edit</button><button id="rdClose" title="Close">✕</button></div><article id="rdBody" lang="en-GB"></article></div>
+<div id="cmpView" hidden><div class="rd-bar"><span id="cmpTitle"></span><select id="cmpSel" aria-label="Snapshot"></select><span id="cmpSum"></span>
+  <button id="cmpNext" title="Next change">Next change ↓</button><button id="cmpRestore" title="Make this version the current one">Restore this</button><button id="cmpClose" title="Close">✕</button></div>
+  <p class="cmpkey muted"><del>Struck through</del> is only in the snapshot. <ins>Underlined</ins> is new since then.</p><article id="cmpBody"></article></div>
 <script src="/static/app.js"></script>
+<script src="/static/diff_match_patch.js"></script>
+<script src="/static/features.js"></script>
 </body>
 </html>

@@ -24,6 +24,10 @@ from contextvars import ContextVar
 
 import projects as projlib
 import export as exporter
+import importer
+import json
+import secrets
+from nwproject import atomic_write, count_text
 
 # One top-level folder holds all your projects. (PROJECT_DIR is still accepted for older setups.)
 PROJECTS_DIR = os.environ.get("PROJECTS_DIR", "/projects")
@@ -156,7 +160,7 @@ async def which_project(request: Request, call_next):
 
 @app.middleware("http")
 async def auth(request: Request, call_next):
-    if PASSWORD and request.url.path not in ("/login", "/manifest.webmanifest", "/sw.js") and not request.url.path.startswith("/static/icon") and not request.url.path.startswith("/static/apple") and request.cookies.get("sc_auth") != _token():
+    if PASSWORD and not request.url.path.startswith("/r/") and request.url.path not in ("/login", "/manifest.webmanifest", "/sw.js") and not request.url.path.startswith("/static/icon") and not request.url.path.startswith("/static/apple") and request.cookies.get("sc_auth") != _token():
         if request.url.path.startswith("/api/"):
             return JSONResponse({"detail": "Not logged in"}, status_code=401)
         return RedirectResponse("/login")
@@ -216,6 +220,7 @@ def get_project():
     info = P().info()
     info["tree"] = P().tree()
     info["labels"] = CLASS_LABELS
+    info["statusLabels"] = P().labels()
     info["novelWords"] = P().novel_words()
     info["id"] = PID()
     info["settings"] = project_settings()
@@ -240,6 +245,8 @@ class ItemEdit(BaseModel):
     name: str | None = None
     parent: str | None = None
     direction: str | None = None
+    index: int | None = None
+    status: str | None = None
 
 
 @app.patch("/api/items/{handle}")
@@ -247,8 +254,12 @@ def edit_item(handle: str, x: ItemEdit):
     try:
         if x.name is not None:
             P().rename(handle, x.name.strip() or "Untitled")
-        if x.parent or x.direction:
+        if x.index is not None and x.parent:
+            P().place(handle, x.parent, x.index)
+        elif x.parent or x.direction:
             P().move(handle, parent=x.parent, direction=x.direction)
+        if x.status:
+            P().set_status(handle, x.status)
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
     return {"ok": True}
@@ -268,7 +279,7 @@ def delete_item(handle: str):
 def export_manuscript(fmt: str = "docx", docs: str = "", number: int = 1):
     """The manuscript (or the chosen chapters) as one Word, PDF, Markdown or text file."""
     if fmt not in exporter.FORMATS:
-        raise HTTPException(400, "Format must be docx, pdf, md or txt")
+        raise HTTPException(400, "Format must be docx, pdf, epub, md or txt")
     p = P()
     info = p.info()
     wanted = {h for h in docs.split(",") if h}
@@ -281,7 +292,8 @@ def export_manuscript(fmt: str = "docx", docs: str = "", number: int = 1):
         texts.append((p.read_doc(n["handle"])[1], inc))
     if not picked:
         raise HTTPException(400, "Nothing to export: tick at least one chapter")
-    data = exporter.build(fmt, texts, info.get("name") or "Manuscript", info.get("author") or "", bool(number))
+    data = exporter.build(fmt, texts, info.get("name") or "Manuscript", info.get("author") or "", bool(number),
+                          uid=p.project_uuid(), lang=p.language())
     mime, ext = exporter.FORMATS[fmt]
     name = (info.get("name") or "Manuscript") + ("" if not wanted or picked == len(texts) else " (excerpt)")
     safe = re.sub(r"[^A-Za-z0-9 ._()-]", "", name).strip() or "Manuscript"
@@ -355,6 +367,7 @@ def replace_all(x: ReplaceBody):
             body = p.read_doc(h)[1]
             new, n = rx.subn(lambda m: x.repl, body)
             if n:
+                take_snapshot(h, f"Before replacing “{x.q[:40]}” across the book", auto=True)
                 p.write_doc(h, new)
                 docs += 1; reps += n
                 changed.append({"handle": h, "hash": _hash(new)})
@@ -400,10 +413,642 @@ def rename_tag(x: RenameTag):
                 out.append(line)
             if hit:
                 new_body = "\n".join(out)
+                take_snapshot(n["handle"], f"Before renaming @{old} to @{new}", auto=True)
                 p.write_doc(n["handle"], new_body)
                 docs += 1; refs += hit
                 changed.append({"handle": n["handle"], "hash": _hash(new_body)})
     return {"docs": docs, "refs": refs, "changed": changed}
+
+
+# ------------------------------------------------------------------ labels, placing, story dates, tags
+class LabelList(BaseModel):
+    kind: str
+    entries: list[dict]
+
+
+@app.put("/api/labels")
+def put_labels(x: LabelList):
+    try:
+        P().set_labels(x.kind, x.entries)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    return P().labels()
+
+
+class WhenBody(BaseModel):
+    when: str = ""
+
+
+@app.put("/api/docs/{handle}/when")
+def set_when(handle: str, x: WhenBody):
+    w = re.sub(r"\s+", " ", x.when).strip()
+    P().set_meta_line(handle, r"^%\s*story\.when\s*:", f"%Story.When: {w}" if w else None)
+    _, body = P().read_doc(handle)
+    return {"hash": _hash(body)}
+
+
+class RefBody(BaseModel):
+    keyword: str
+    tag: str
+    on: bool
+
+
+@app.post("/api/docs/{handle}/ref")
+def toggle_ref(handle: str, x: RefBody):
+    if not re.match(r"^@\w+$", x.keyword):
+        raise HTTPException(400, "Bad keyword")
+    P().toggle_ref(handle, x.keyword, x.tag.strip(), x.on)
+    _, body = P().read_doc(handle)
+    return {"hash": _hash(body)}
+
+
+# ------------------------------------------------------------------ snapshots
+def _snap_dir(handle: str) -> str:
+    if not re.match(r"^[0-9a-f]{13}$", handle):
+        raise HTTPException(400, "Bad document")
+    return os.path.join(P().path, ".scriptorium", "snapshots", handle)
+
+
+def _snap_index(handle: str) -> list:
+    f = os.path.join(_snap_dir(handle), "index.json")
+    try:
+        with open(f, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return []
+
+
+def _snap_save_index(handle: str, items: list):
+    d = _snap_dir(handle)
+    os.makedirs(d, exist_ok=True)
+    atomic_write(os.path.join(d, "index.json"), json.dumps(items, indent=1))
+
+
+def take_snapshot(handle: str, label: str, auto: bool = False) -> dict:
+    """Keep a copy of a document as it is now. Automatic ones are trimmed to the last 20."""
+    p = P()
+    _, body = p.read_doc(handle)
+    items = _snap_index(handle)
+    if items and items[0].get("hash") == _hash(body) and auto:
+        return items[0]                       # nothing changed since the last one
+    sid = datetime.now().strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(2)
+    d = _snap_dir(handle)
+    os.makedirs(d, exist_ok=True)
+    atomic_write(os.path.join(d, sid + ".md"), body)
+    item = {"id": sid, "time": datetime.now().isoformat(timespec="seconds"), "label": label.strip()[:120],
+            "words": count_text(body)["words"], "auto": auto, "hash": _hash(body)}
+    items.insert(0, item)
+    autos = [i for i in items if i.get("auto")]
+    for old in autos[20:]:
+        items.remove(old)
+        try:
+            os.remove(os.path.join(d, old["id"] + ".md"))
+        except OSError:
+            pass
+    _snap_save_index(handle, items)
+    return item
+
+
+@app.get("/api/snapshots/{handle}")
+def list_snapshots(handle: str):
+    return {"snapshots": _snap_index(handle)}
+
+
+class SnapBody(BaseModel):
+    label: str = ""
+
+
+@app.post("/api/snapshots/{handle}")
+def new_snapshot(handle: str, x: SnapBody):
+    return take_snapshot(handle, x.label or "Snapshot")
+
+
+def _snap_file(handle: str, sid: str) -> str:
+    if not re.match(r"^[\w-]+$", sid):
+        raise HTTPException(400, "Bad snapshot")
+    f = os.path.join(_snap_dir(handle), sid + ".md")
+    if not os.path.exists(f):
+        raise HTTPException(404, "That snapshot no longer exists")
+    return f
+
+
+@app.get("/api/snapshots/{handle}/{sid}")
+def get_snapshot(handle: str, sid: str):
+    with open(_snap_file(handle, sid), encoding="utf-8") as fh:
+        return {"text": fh.read()}
+
+
+@app.post("/api/snapshots/{handle}/{sid}/restore")
+def restore_snapshot(handle: str, sid: str):
+    with open(_snap_file(handle, sid), encoding="utf-8") as fh:
+        text = fh.read()
+    p = P()
+    with p.lock:
+        take_snapshot(handle, "Before restoring an earlier version", auto=True)
+        p.write_doc(handle, text)
+    return {"text": text, "hash": _hash(text)}
+
+
+@app.delete("/api/snapshots/{handle}/{sid}")
+def delete_snapshot(handle: str, sid: str):
+    f = _snap_file(handle, sid)
+    os.remove(f)
+    _snap_save_index(handle, [i for i in _snap_index(handle) if i["id"] != sid])
+    return {"ok": True}
+
+
+class SnapLabel(BaseModel):
+    label: str
+
+
+@app.patch("/api/snapshots/{handle}/{sid}")
+def label_snapshot(handle: str, sid: str, x: SnapLabel):
+    items = _snap_index(handle)
+    for i in items:
+        if i["id"] == sid:
+            i["label"] = x.label.strip()[:120]
+            i["auto"] = False
+    _snap_save_index(handle, items)
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ comments
+def _comments(p: Project | None = None) -> list:
+    return (p or P()).side().get("comments", [])
+
+
+def _save_comments(items: list, p: Project | None = None):
+    p = p or P()
+    with p.lock:
+        side = p.side()
+        side["comments"] = items
+        p.save_side(side)
+
+
+@app.get("/api/comments")
+def list_comments(handle: str = ""):
+    cs = _comments()
+    return {"comments": [c for c in cs if not handle or c["handle"] == handle]}
+
+
+class CommentBody(BaseModel):
+    handle: str
+    quote: str = ""
+    prefix: str = ""
+    suffix: str = ""
+    body: str
+    reply_to: str | None = None
+
+
+def _new_comment(x: CommentBody, author: str, source: str, share: str | None = None) -> dict:
+    return {"id": secrets.token_hex(5), "handle": x.handle, "quote": x.quote[:1000],
+            "prefix": x.prefix[-60:], "suffix": x.suffix[:60], "body": x.body.strip()[:4000],
+            "author": author.strip()[:60], "source": source, "share": share, "replyTo": x.reply_to,
+            "time": datetime.now().isoformat(timespec="seconds"), "resolved": False}
+
+
+@app.post("/api/comments")
+def add_comment(x: CommentBody):
+    if not x.body.strip():
+        raise HTTPException(400, "Write something first")
+    c = _new_comment(x, "You", "me")
+    cs = _comments(); cs.append(c); _save_comments(cs)
+    return c
+
+
+class CommentEdit(BaseModel):
+    body: str | None = None
+    resolved: bool | None = None
+
+
+@app.patch("/api/comments/{cid}")
+def edit_comment(cid: str, x: CommentEdit):
+    cs = _comments()
+    for c in cs:
+        if c["id"] == cid:
+            if x.body is not None:
+                c["body"] = x.body.strip()[:4000]
+            if x.resolved is not None:
+                c["resolved"] = x.resolved
+    _save_comments(cs)
+    return {"ok": True}
+
+
+@app.delete("/api/comments/{cid}")
+def delete_comment(cid: str):
+    _save_comments([c for c in _comments() if c["id"] != cid and c.get("replyTo") != cid])
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ writing statistics
+_STOP = set("""a about above after again against all am an and any are as at be because been before being below
+between both but by can could did do does doing down during each few for from further had has have having he her
+here hers herself him himself his how i if in into is it its itself just me more most my myself no nor not now of
+off on once only or other our ours ourselves out over own same she should so some such than that the their theirs
+them themselves then there these they this those through to too under until up very was we were what when where
+which while who whom why will with would you your yours yourself yourselves don't didn't wasn't isn't couldn't
+won't wouldn't can't i'm it's he's she's that's there's they're we're you're i'd he'd she'd they'd i'll he'll
+she'll they'll we'll you'll i've you've we've they've let's said like one back got get going went come came""".split())
+_WORD = re.compile(r"[A-Za-zÀ-ɏ]+(?:['’][A-Za-z]+)?")
+_SENT = re.compile(r"[^.!?…]+[.!?…]+[\"'”’)]*|[^.!?…]+$")
+
+
+def _prose(body: str) -> list[str]:
+    """Paragraphs of story text, without headings, comments and tags."""
+    blocks = exporter.parse([body], number=False)
+    return [" ".join(exporter.plain(l) for l in b.lines) for b in blocks if b.kind == "para"]
+
+
+@app.get("/api/stats")
+def stats(docs: str = ""):
+    p = P()
+    wanted = {h for h in docs.split(",") if h}
+    chapters, allwords, sent_lens, dialogue = [], [], [], 0
+    lower_words = []
+    for cls, n in p.ordered_files("NOVEL"):
+        if n.get("layout") != "DOCUMENT" or n.get("active") is False:
+            continue
+        if wanted and n["handle"] not in wanted:
+            continue
+        body = p.read_doc(n["handle"])[1]
+        if re.search(r"^#!\s", body, re.M) and not wanted:
+            continue                                   # the title page isn't prose
+        paras = _prose(body)
+        words = [w for para in paras for w in _WORD.findall(para)]
+        sents = [s for para in paras for s in _SENT.findall(para) if _WORD.search(s)]
+        dl = sum(len(_WORD.findall(q)) for para in paras for q in re.findall(r"[“\"]([^”\"]+)[”\"]", para))
+        chapters.append({"handle": n["handle"], "name": n["name"], "words": len(words),
+                         "sentences": len(sents),
+                         "avgSentence": round(len(words) / len(sents), 1) if sents else 0,
+                         "dialogue": round(100 * dl / len(words)) if words else 0})
+        allwords += words
+        sent_lens += [len(_WORD.findall(s)) for s in sents]
+        dialogue += dl
+        lower_words.append([w.lower().replace("’", "'") for w in words])
+    flat = [w for ws in lower_words for w in ws]
+    freq = {}
+    for w in flat:
+        if w not in _STOP and len(w) > 2:
+            freq[w] = freq.get(w, 0) + 1
+    top = sorted(freq.items(), key=lambda kv: -kv[1])[:40]
+    phrases = {}
+    for ws in lower_words:
+        for nlen in (3, 4, 5):
+            for i in range(len(ws) - nlen + 1):
+                g = ws[i:i + nlen]
+                if all(x in _STOP for x in g):
+                    continue
+                k = " ".join(g)
+                phrases[k] = phrases.get(k, 0) + 1
+    reps = [(k, v) for k, v in phrases.items() if v >= 3]
+    reps.sort(key=lambda kv: (-kv[1] * len(kv[0].split()), kv[0]))
+    shown = []
+    def grams(t):
+        w = t.split()
+        return {" ".join(w[i:i + 3]) for i in range(len(w) - 2)}
+    for k, v in reps:                                  # skip phrases overlapping one already listed
+        if any(grams(k) & grams(s2) and v <= sv for s2, sv in shown):
+            continue
+        shown.append((k, v))
+        if len(shown) >= 25:
+            break
+    ly = sum(1 for w in flat if w.endswith("ly") and len(w) > 4 and w not in ("only", "early", "family", "reply", "likely", "holy", "ugly", "daily", "rally"))
+    total = len(allwords)
+    buckets = [0] * 6                                    # sentence length spread: 1-5, 6-10, 11-15, 16-20, 21-30, 31+
+    for L in sent_lens:
+        buckets[0 if L <= 5 else 1 if L <= 10 else 2 if L <= 15 else 3 if L <= 20 else 4 if L <= 30 else 5] += 1
+    return {"chapters": chapters, "total": total,
+            "uniqueWords": len(set(flat)),
+            "sentences": len(sent_lens),
+            "avgSentence": round(total / len(sent_lens), 1) if sent_lens else 0,
+            "longestSentence": max(sent_lens) if sent_lens else 0,
+            "sentenceSpread": buckets,
+            "dialogue": round(100 * dialogue / total) if total else 0,
+            "lyWords": ly, "lyPer1000": round(1000 * ly / total, 1) if total else 0,
+            "readingMinutes": round(total / 250),
+            "topWords": top, "phrases": shown}
+
+
+# ------------------------------------------------------------------ split and merge
+class SplitBody(BaseModel):
+    before: str
+    after: str
+    name: str = ""
+
+
+@app.post("/api/docs/{handle}/split")
+def split_doc(handle: str, x: SplitBody):
+    p = P()
+    with p.lock:
+        p._check_writable()
+        take_snapshot(handle, "Before splitting", auto=True)
+        it = p._item(handle)
+        old_name = it.find("name").text or "Untitled"
+        m = re.search(r"^#{1,4}!?\s*(.+)$", x.after.lstrip(), re.M)
+        first_line = x.after.lstrip().split("\n", 1)[0]
+        name = x.name.strip() or (m.group(1).strip() if m and first_line.startswith("#") else f"{old_name} (2)")
+        p.write_doc(handle, x.before.rstrip() + "\n")
+        parent, idx = p.position(handle)
+        new = p.create(parent, name, "FILE", it.get("layout"), body=x.after.lstrip("\n"))
+        p.place(new, parent, idx + 1)
+    return {"handle": new, "name": name}
+
+
+@app.post("/api/docs/{handle}/merge-next")
+def merge_next(handle: str):
+    p = P()
+    with p.lock:
+        p._check_writable()
+        parent, idx = p.position(handle)
+        sibs = p._children(parent)
+        nxt = next((s for s in sibs[idx + 1:] if s.get("type") == "FILE"), None)
+        if nxt is None:
+            raise HTTPException(400, "There's no document after this one in the same folder")
+        nh = nxt.get("handle")
+        take_snapshot(handle, "Before merging", auto=True)
+        take_snapshot(nh, "Before merging into the previous document", auto=True)
+        a = p.read_doc(handle)[1].rstrip()
+        b = p.read_doc(nh)[1].strip()
+        p.write_doc(handle, a + "\n\n" + b + "\n")
+        name = nxt.find("name").text
+        p.trash(nh)
+    return {"merged": nh, "name": name}
+
+
+# ------------------------------------------------------------------ import
+@app.post("/api/import")
+async def import_file(request: Request, parent: str, filename: str, split: int = 1):
+    data = await request.body()
+    if len(data) > 30 * 1024 * 1024:
+        raise HTTPException(400, "That file is over 30 MB")
+    ext = os.path.splitext(filename.lower())[1]
+    try:
+        chapters = importer.read(data, ext, os.path.splitext(os.path.basename(filename))[0], bool(split))
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    p = P()
+    made = []
+    with p.lock:
+        for name, body in chapters:
+            made.append({"handle": p.create(parent, name, "FILE", None, body=body), "name": name})
+    return {"created": made}
+
+
+# ------------------------------------------------------------------ beta reader links
+# Links live in one file for all projects, so a link can find its project.
+SHARES_FILE = os.path.join(DATA_DIR, "shares.json")
+SHARE_URL = os.environ.get("SHARE_URL", "").rstrip("/")
+_share_lock = threading.Lock()
+
+
+def _shares() -> list:
+    try:
+        with open(SHARES_FILE, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return []
+
+
+def _save_shares(items: list):
+    os.makedirs(DATA_DIR, exist_ok=True)
+    atomic_write(SHARES_FILE, json.dumps(items, indent=1))
+
+
+def _share_base(request: Request) -> str:
+    if SHARE_URL:
+        return SHARE_URL
+    host = request.url.hostname or "localhost"
+    return f"https://{host}:8443"
+
+
+def _share_out(s: dict, request: Request) -> dict:
+    d = dict(s)
+    d["url"] = f"{_share_base(request)}/r/{s['token']}"
+    d["expired"] = bool(s.get("expires") and s["expires"] < date.today().isoformat())
+    d["commentCount"] = sum(1 for c in _comments() if c.get("share") == s["token"])
+    return d
+
+
+@app.get("/api/shares")
+def list_shares(request: Request):
+    pid = PID()
+    return {"shares": [_share_out(s, request) for s in _shares() if s["project"] == pid],
+            "base": _share_base(request), "configured": bool(SHARE_URL)}
+
+
+class ShareBody(BaseModel):
+    name: str
+    docs: list[str] = []
+    days: int = 0
+    comments: bool = True
+    number: bool = True
+
+
+@app.post("/api/shares")
+def new_share(x: ShareBody, request: Request):
+    s = {"token": secrets.token_urlsafe(18), "project": PID(), "name": x.name.strip()[:80] or "Beta readers",
+         "docs": x.docs, "comments": x.comments, "number": x.number, "active": True,
+         "created": datetime.now().isoformat(timespec="seconds"),
+         "expires": (date.today() + timedelta(days=x.days)).isoformat() if x.days > 0 else None,
+         "views": 0, "lastView": None}
+    with _share_lock:
+        items = _shares(); items.append(s); _save_shares(items)
+    return _share_out(s, request)
+
+
+class ShareEdit(BaseModel):
+    active: bool | None = None
+    name: str | None = None
+    docs: list[str] | None = None
+    comments: bool | None = None
+
+
+@app.patch("/api/shares/{token}")
+def edit_share(token: str, x: ShareEdit, request: Request):
+    with _share_lock:
+        items = _shares()
+        for s in items:
+            if s["token"] == token and s["project"] == PID():
+                for k in ("active", "name", "docs", "comments"):
+                    if getattr(x, k) is not None:
+                        s[k] = getattr(x, k)
+                _save_shares(items)
+                return _share_out(s, request)
+    raise HTTPException(404, "No such link")
+
+
+@app.delete("/api/shares/{token}")
+def delete_share(token: str):
+    with _share_lock:
+        _save_shares([s for s in _shares() if not (s["token"] == token and s["project"] == PID())])
+    return {"ok": True}
+
+
+def _share_for(token: str) -> tuple[dict, Project]:
+    s = next((s for s in _shares() if s["token"] == token), None)
+    if not s or not s.get("active") or (s.get("expires") and s["expires"] < date.today().isoformat()):
+        raise HTTPException(404, "This link has expired or been switched off.")
+    meta = next((m for m in project_list() if m["id"] == s["project"]), None)
+    if not meta:
+        raise HTTPException(404, "This book is no longer available.")
+    pr = _projects.get(meta["id"])
+    if pr is None or pr.path != meta["path"]:
+        pr = _projects[meta["id"]] = Project(meta["path"])
+    return s, pr
+
+
+READER_PAGE = """<!doctype html><html lang="{lang}"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex">
+<title>{title}</title><style>
+:root{{--bg:#1d1f23;--fg:#e8e4da;--mut:#9a958a;--line:#34373d;--panel:#26292e;--acc:#d9a55b}}
+body.light{{--bg:#f4efe4;--fg:#22201c;--mut:#7a7266;--line:#d6ccb8;--panel:#e9e2d3}}
+*{{box-sizing:border-box}}html,body{{margin:0;background:var(--bg);color:var(--fg)}}
+body{{font-family:Georgia,"Iowan Old Style","Times New Roman",serif}}
+header{{position:sticky;top:0;display:flex;gap:8px;align-items:center;padding:8px 12px;background:var(--panel);border-bottom:1px solid var(--line);font-family:system-ui,sans-serif;font-size:14px;z-index:2}}
+header b{{flex:1;font-family:Georgia,serif;font-size:16px;font-weight:normal;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}
+header select,header button{{background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:4px 8px;font:inherit;max-width:40vw}}
+article{{max-width:36em;margin:0 auto;padding:28px 22px 120px;font-size:19px;line-height:1.65}}
+p{{margin:0;text-indent:1.4em;text-align:justify;hyphens:auto;-webkit-hyphens:auto}}
+p.first,p.center,p.right{{text-indent:0}}p.center{{text-align:center}}p.right{{text-align:right}}
+.rd-sep{{text-align:center;text-indent:0;margin:1.2em 0;color:var(--mut)}}
+h1,h2{{font-weight:normal;text-align:center}}
+.rd-title{{font-size:2.2em;margin:1.5em 0 1em}}.rd-part{{font-size:1.6em;margin:3em 0 2em}}
+.rd-chapter{{font-size:1.5em;margin:2.5em 0 1.4em}}
+.rd-chapter small{{display:block;font-size:.55em;letter-spacing:.12em;text-transform:uppercase;color:var(--mut);margin-bottom:.4em}}
+section{{scroll-margin-top:60px}}
+.endnote{{font-family:system-ui,sans-serif;font-size:14px;text-align:center;margin:2.2em 0 1em}}
+.endnote button,#cmBtn{{background:var(--acc);color:#1b1300;border:none;border-radius:20px;padding:8px 16px;font:600 14px system-ui,sans-serif;cursor:pointer}}
+#cmBtn{{position:absolute;display:none;z-index:5;box-shadow:0 4px 14px #0006}}
+dialog{{border:1px solid var(--line);border-radius:12px;background:var(--panel);color:var(--fg);font-family:system-ui,sans-serif;width:min(460px,92vw)}}
+dialog blockquote{{margin:0 0 10px;padding:6px 10px;border-left:3px solid var(--acc);color:var(--mut);font-style:italic;max-height:6em;overflow:auto}}
+dialog input,dialog textarea{{width:100%;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:8px;font:15px system-ui,sans-serif;margin:4px 0 10px}}
+dialog textarea{{min-height:110px}}dialog .row{{display:flex;gap:8px;justify-content:flex-end}}
+dialog button{{border:1px solid var(--line);background:var(--bg);color:var(--fg);border-radius:8px;padding:7px 14px;font:inherit}}
+dialog button.go{{background:var(--acc);color:#1b1300;border:none;font-weight:600}}
+#toast{{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:var(--panel);border:1px solid var(--line);padding:9px 16px;border-radius:20px;font:14px system-ui,sans-serif;display:none}}
+.intro{{font-family:system-ui,sans-serif;font-size:14px;color:var(--mut);border:1px solid var(--line);border-radius:10px;padding:10px 14px;margin-bottom:1em;line-height:1.5}}
+</style></head><body>
+<header><b>{title}</b><select id="toc" aria-label="Chapters">{toc}</select><button id="theme" title="Light or dark page">Aa</button></header>
+<article>{intro}{body}</article>
+<button id="cmBtn">💬 Comment</button>
+<dialog id="dlg"><form method="dialog"><h3 style="margin:.2em 0 .6em">Comment</h3><blockquote id="dq"></blockquote>
+<label>Your name<input id="dn" maxlength="60" required></label>
+<label>Comment<textarea id="db" maxlength="4000" required></textarea></label>
+<div class="row"><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="go">Send</button></div></form></dialog>
+<div id="toast"></div>
+<script>
+const $=s=>document.querySelector(s), canComment={can};
+try{{if(localStorage.getItem("rd_light")==="1")document.body.classList.add("light")}}catch(e){{}}
+$("#theme").onclick=()=>{{const l=document.body.classList.toggle("light");try{{localStorage.setItem("rd_light",l?"1":"0")}}catch(e){{}}}};
+$("#toc").onchange=e=>document.getElementById(e.target.value)?.scrollIntoView();
+function toast(t){{const el=$("#toast");el.textContent=t;el.style.display="block";setTimeout(()=>el.style.display="none",3500)}}
+let pending=null;
+function ctx(sec,range){{
+  const pre=document.createRange();pre.setStart(sec,0);pre.setEnd(range.startContainer,range.startOffset);
+  const post=document.createRange();post.setStart(range.endContainer,range.endOffset);post.setEnd(sec,sec.childNodes.length);
+  return [pre.toString().slice(-60),post.toString().slice(0,60)];
+}}
+function selInfo(){{
+  const s=getSelection();if(!s.rangeCount||s.isCollapsed)return null;
+  const r=s.getRangeAt(0),sec=r.commonAncestorContainer.nodeType===1?r.commonAncestorContainer.closest("section"):r.commonAncestorContainer.parentElement.closest("section");
+  const q=s.toString().trim();if(!sec||!q)return null;
+  const [prefix,suffix]=ctx(sec,r);return {{handle:sec.dataset.h,quote:q,prefix,suffix,rect:r.getBoundingClientRect()}};
+}}
+if(canComment){{
+  document.addEventListener("selectionchange",()=>{{const i=selInfo(),b=$("#cmBtn");
+    if(!i){{b.style.display="none";return}} pending=i;b.style.display="block";
+    b.style.top=(scrollY+i.rect.bottom+10)+"px";b.style.left=Math.max(8,Math.min(innerWidth-150,i.rect.left))+"px";}});
+  $("#cmBtn").addEventListener("mousedown",e=>e.preventDefault());
+  $("#cmBtn").onclick=()=>open(pending);
+  document.querySelectorAll(".endnote button").forEach(b=>b.onclick=()=>open({{handle:b.dataset.h,quote:"",prefix:"",suffix:""}}));
+}}
+function open(i){{if(!i)return;pending=i;$("#dq").textContent=i.quote?"“"+i.quote+"”":"About this chapter in general";
+  try{{$("#dn").value=localStorage.getItem("rd_name")||""}}catch(e){{}} $("#db").value="";$("#dlg").showModal();($("#dn").value?$("#db"):$("#dn")).focus()}}
+$("#dlg").addEventListener("close",async()=>{{if($("#dlg").returnValue!=="ok"||!pending)return;
+  const body=$("#db").value.trim(),author=$("#dn").value.trim();if(!body)return;
+  try{{localStorage.setItem("rd_name",author)}}catch(e){{}}
+  const r=await fetch(location.pathname+"/comment",{{method:"POST",headers:{{"Content-Type":"application/json"}},
+    body:JSON.stringify({{handle:pending.handle,quote:pending.quote,prefix:pending.prefix,suffix:pending.suffix,body,author}})}});
+  toast(r.ok?"Thanks, your comment was sent":"Sorry, that didn't send. Please try again.");
+  getSelection().removeAllRanges();$("#cmBtn").style.display="none";}});
+</script></body></html>"""
+
+
+@app.get("/r/{token}", response_class=HTMLResponse)
+def reader_page(token: str):
+    from html import escape as hesc
+    try:
+        s, p = _share_for(token)
+    except HTTPException as e:
+        return HTMLResponse(f"<!doctype html><meta name=viewport content='width=device-width'><body style='font-family:system-ui;padding:40px;background:#1d1f23;color:#eee'><h2>Not available</h2><p>{hesc(e.detail)}</p>", status_code=404)
+    wanted = set(s.get("docs") or [])
+    texts, handles = [], []
+    for _cls, n in p.ordered_files("NOVEL"):
+        if n.get("layout") != "DOCUMENT" or n.get("active") is False:
+            continue
+        texts.append((p.read_doc(n["handle"])[1], not wanted or n["handle"] in wanted))
+        handles.append(n["handle"])
+    blocks = exporter.parse(texts, s.get("number", True))
+    secs, toc = [], []
+    for di, h in enumerate(handles):
+        bl = [b for b in blocks if b.doc == di]
+        if not bl:
+            continue
+        sid = f"c{len(secs) + 1}"
+        head = next((b for b in bl if b.kind in ("chapter", "part", "title")), None)
+        label = ((head.label + ": " if head.label else "") + exporter.plain(head.text)) if head else f"Section {len(secs) + 1}"
+        toc.append(f'<option value="{sid}">{hesc(label)}</option>')
+        end = (f'<div class="endnote"><button data-h="{h}">💬 Comment on this chapter</button></div>' if s.get("comments") else "")
+        secs.append(f'<section id="{sid}" data-h="{h}">{exporter.to_html(bl)}{end}</section>')
+    with _share_lock:
+        items = _shares()
+        for x in items:
+            if x["token"] == token:
+                x["views"] = x.get("views", 0) + 1
+                x["lastView"] = datetime.now().isoformat(timespec="minutes")
+        _save_shares(items)
+    info = p.info()
+    intro = ('<div class="intro">Select any words to leave a comment on them, or use the button at the end of each chapter. '
+             'Your comments go straight to the author.</div>') if s.get("comments") else ""
+    page = READER_PAGE.format(lang=hesc(p.language()), title=hesc(info.get("name") or "Draft"),
+                              toc="".join(toc), body="".join(secs) or "<p>Nothing to read yet.</p>",
+                              intro=intro, can="true" if s.get("comments") else "false")
+    return HTMLResponse(page, headers={"Cache-Control": "no-store", "X-Robots-Tag": "noindex",
+                                       "Referrer-Policy": "no-referrer"})
+
+
+class ReaderComment(BaseModel):
+    handle: str
+    quote: str = ""
+    prefix: str = ""
+    suffix: str = ""
+    body: str
+    author: str = ""
+
+
+@app.post("/r/{token}/comment")
+def reader_comment(token: str, x: ReaderComment):
+    s, p = _share_for(token)
+    if not s.get("comments"):
+        raise HTTPException(403, "Comments are off for this link")
+    if not x.body.strip():
+        raise HTTPException(400, "Empty comment")
+    allowed = set(s.get("docs") or []) or {n["handle"] for _c, n in p.ordered_files("NOVEL")}
+    if x.handle not in allowed:
+        raise HTTPException(400, "Unknown chapter")
+    cs = _comments(p)
+    if sum(1 for c in cs if c.get("share") == token) >= 500:
+        raise HTTPException(429, "This link has reached its comment limit")
+    c = _new_comment(CommentBody(handle=x.handle, quote=x.quote, prefix=x.prefix, suffix=x.suffix, body=x.body),
+                     x.author or "Reader", "reader", token)
+    c["shareName"] = s.get("name")
+    cs.append(c); _save_comments(cs, p)
+    try:
+        PUSH.send(f"New comment from {c['author']}", c["body"][:120],
+                  url="/?p=" + s["project"] + "#comments", tag="comment-" + c["id"])
+    except Exception:
+        pass
+    return {"ok": True}
 
 
 @app.get("/api/preview")
@@ -992,7 +1637,7 @@ def index_page():
     """The page, with version numbers on the script and styles so browsers never use stale copies."""
     static = os.path.join(HERE, "static")
     html = open(os.path.join(static, "index.html"), encoding="utf-8").read()
-    for f in ("app.js", "style.css"):
+    for f in ("app.js", "style.css", "features.js", "diff_match_patch.js"):
         v = int(os.path.getmtime(os.path.join(static, f)))
         html = html.replace(f"/static/{f}", f"/static/{f}?v={v}")
     return HTMLResponse(html, headers={"Cache-Control": "no-cache"})

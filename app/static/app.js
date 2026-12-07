@@ -287,7 +287,7 @@ async function exportDialog() {
   $("#dlgOk").textContent = "Export";
   const d = await ask("Export", `
     <div class="exform">
-      <label>Format <select id="exFmt">${[["docx", "Word (.docx)"], ["pdf", "PDF"], ["md", "Markdown (.md)"], ["txt", "Plain text (.txt)"]]
+      <label>Format <select id="exFmt">${[["docx", "Word (.docx)"], ["pdf", "PDF"], ["epub", "EPUB (e-readers, Kindle)"], ["md", "Markdown (.md)"], ["txt", "Plain text (.txt)"]]
         .map(([v, l]) => `<option value="${v}" ${pref.fmt === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>
       <label class="exchk"><input type="checkbox" id="exNum" ${pref.number ? "checked" : ""}> Number chapters (Chapter 1, Chapter 2…)</label>
       <div class="row exsel"><span>Chapters to include</span><button type="button" id="exView">👁 View</button><button type="button" id="exAll">All</button><button type="button" id="exNone">None</button></div>

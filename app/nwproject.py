@@ -28,6 +28,7 @@ KEYWORDS = {"@pov": "CHARACTER", "@focus": "CHARACTER", "@char": "CHARACTER",
             "@story": "PLOT", "@mention": None}
 SIDE_FILE = "scriptorium.json"  # our extra data, kept in the project's meta folder
 
+_RE_WHEN = re.compile(r"^%\s*story\.when\s*:\s*(.*)$", re.I)
 _RE_TARGET = re.compile(r"^%\s*target\s*:\s*\D*?([\d,]+)", re.I)
 _RE_TODO = re.compile(r"^%\s*todo\s*:?\s*(.*)$", re.I)
 _RE_SYN = re.compile(r"^%\s*(synopsis|short)\s*:\s*(.*)$", re.I)
@@ -127,6 +128,7 @@ class Project:
             else:
                 nn += w; ncc += c
         cont = root.find("content")
+        self._sort_items(cont)
         cont.set("items", str(len(cont.findall("item"))))
         cont.set("novelWords", str(nw)); cont.set("notesWords", str(nn))
         cont.set("novelChars", str(nc)); cont.set("notesChars", str(ncc))
@@ -162,6 +164,33 @@ class Project:
                 return it
         raise KeyError(handle)
 
+    @staticmethod
+    def _sort_items(cont):
+        """Write items parents-first, each folder's children in order. novelWriter builds its
+        tree from this sequence (it doesn't sort by the order attribute), so moves only show
+        up there if the file itself is in tree order."""
+        items = cont.findall("item")
+        kids = {}
+        for it in items:
+            p = it.get("parent")
+            kids.setdefault(None if p in (None, "None") else p, []).append(it)
+        for lst in kids.values():
+            lst.sort(key=lambda i: int(i.get("order", "0") or 0))
+        out, seen = [], set()
+
+        def walk(parent):
+            for n, it in enumerate(kids.get(parent, [])):
+                if id(it) in seen:
+                    continue
+                seen.add(id(it)); it.set("order", str(n)); out.append(it)
+                walk(it.get("handle"))
+        walk(None)
+        out += [it for it in items if id(it) not in seen]       # anything orphaned stays, at the end
+        for it in items:
+            cont.remove(it)
+        for it in out:
+            cont.append(it)
+
     def _root_class(self, it):
         r = it.get("root")
         for x in self._tree.getroot().find("content").findall("item"):
@@ -178,6 +207,8 @@ class Project:
             "class": it.get("class"), "layout": it.get("layout"),
             "name": n.text if n is not None else "",
             "active": (n.get("active") == "yes") if n is not None else True,
+            "status": n.get("status") if n is not None else None,
+            "importance": n.get("import") if n is not None else None,
             "words": int(m.get("wordCount", "0")) if m is not None and m.get("wordCount") else 0,
             "expanded": (m.get("expanded") == "yes") if m is not None else False,
         }
@@ -352,6 +383,185 @@ class Project:
                 self.write_doc(h, body)
             return h
 
+    def project_uuid(self) -> str:
+        with self.lock:
+            proj = self._load().find("project")
+            return (proj.get("id") if proj is not None else None) or "00000000-0000-4000-8000-000000000000"
+
+    def language(self) -> str:
+        with self.lock:
+            s = self._load().find("settings")
+            lang = (s.findtext("language") if s is not None else "") or "en"
+            return lang.replace("_", "-") if lang != "None" else "en"
+
+    # ---------------------------------------------------------------- labels
+    def labels(self) -> dict:
+        """novelWriter's status (manuscript) and importance (notes) labels."""
+        with self.lock:
+            s = self._load().find("settings")
+            out = {}
+            for kind in ("status", "importance"):
+                el = s.find(kind) if s is not None else None
+                out[kind] = [{"key": e.get("key"), "name": e.text or "", "color": e.get("color") or "faded",
+                              "shape": e.get("shape") or "CIRCLE"} for e in (el.findall("entry") if el is not None else [])]
+            return out
+
+    def set_labels(self, kind: str, entries: list[dict]):
+        """Replace the list of labels. Items using a removed label move to the first one."""
+        if kind not in ("status", "importance"):
+            raise ValueError("kind must be status or importance")
+        with self.lock:
+            self._check_writable()
+            s = self._load().find("settings")
+            el = s.find(kind)
+            if el is None:
+                el = ET.SubElement(s, kind)
+            old = {e.get("key"): e for e in el.findall("entry")}
+            for e in list(el):
+                el.remove(e)
+            keep = []
+            prefix = "s" if kind == "status" else "i"
+            for x in entries:
+                name = (x.get("name") or "").strip()
+                if not name:
+                    continue
+                key = x.get("key") if x.get("key") in old else prefix + secrets.token_hex(3)
+                prev = old.get(key)
+                e = ET.SubElement(el, "entry", {
+                    "key": key, "count": prev.get("count", "0") if prev is not None else "0",
+                    "color": x.get("color") or (prev.get("color") if prev is not None else "faded"),
+                    "shape": x.get("shape") or (prev.get("shape") if prev is not None else "CIRCLE")})
+                e.text = name
+                keep.append(key)
+            if not keep:
+                raise ValueError("Keep at least one label")
+            attr = "status" if kind == "status" else "import"
+            for it in self._items():
+                n = it.find("name")
+                if n is not None and n.get(attr) not in keep:
+                    n.set(attr, keep[0])
+            self._save_nwx()
+
+    def set_status(self, handle, key):
+        """Manuscript items use a status label, notes an importance label (as in novelWriter)."""
+        with self.lock:
+            self._check_writable()
+            it = self._item(handle)
+            kind = "status" if self._root_class(it) == "NOVEL" else "importance"
+            keys = [x["key"] for x in self.labels()[kind]]
+            if key not in keys:
+                raise ValueError("Unknown label")
+            it.find("name").set("status" if kind == "status" else "import", key)
+            self._save_nwx()
+
+    # ---------------------------------------------------------------- placing
+    def place(self, handle, parent, index: int):
+        """Put an item at position `index` among `parent`'s children (drag and drop)."""
+        with self.lock:
+            self._check_writable()
+            it = self._item(handle)
+            if it.get("type") == "ROOT":
+                raise ValueError("Root folders can't be moved")
+            p = self._item(parent)
+            cur = p
+            while cur is not None:
+                if cur.get("handle") == handle:
+                    raise ValueError("Can't move a folder into itself")
+                ph = cur.get("parent")
+                cur = self._item(ph) if ph and ph != "None" else None
+            old_parent = it.get("parent")
+            sibs = [c for c in self._children(parent) if c is not it]
+            index = max(0, min(int(index), len(sibs)))
+            sibs.insert(index, it)
+            it.set("parent", parent)
+            self._reroot(it, p.get("root"))
+            for n, c in enumerate(sibs):
+                c.set("order", str(n))
+            if old_parent != parent:
+                self._renumber(old_parent)
+            self._save_nwx()
+
+    def position(self, handle) -> tuple[str, int]:
+        it = self._item(handle)
+        sibs = self._children(it.get("parent"))
+        return it.get("parent"), sibs.index(it)
+
+    # ---------------------------------------------------------------- editing lines
+    def set_meta_line(self, handle, pattern: str, line: str | None):
+        """Replace the first line matching `pattern` with `line` (None removes it), or add
+        it after the heading, synopsis and @ lines at the top of the document."""
+        _, body = self.read_doc(handle)
+        lines = body.split("\n")
+        rx = re.compile(pattern, re.I)
+        for i, l in enumerate(lines):
+            if rx.match(l.strip()):
+                if line is None:
+                    del lines[i]
+                    if i < len(lines) and not lines[i].strip() and (i == 0 or not lines[i - 1].strip()):
+                        del lines[i]
+                else:
+                    lines[i] = line
+                return self.write_doc(handle, "\n".join(lines))
+        if line is None:
+            return None
+        at, heading = 0, False
+        for i, l in enumerate(lines[:40]):
+            t = l.strip()
+            if t.startswith("#"):
+                if heading:
+                    break                       # a scene heading: the top of the document has ended
+                heading = True; at = i + 1
+            elif t.startswith("@") or re.match(r"^%\s*(synopsis|short|story\.|target)", t, re.I):
+                at = i + 1
+            elif t:
+                break
+        new = [line]
+        prev = lines[at - 1].strip() if at else ""
+        if prev and not prev.startswith(("@", "%")):
+            new.insert(0, "")                                   # blank line after a heading
+        nxt = lines[at].strip() if at < len(lines) else ""
+        if nxt and not nxt.startswith(("@", "%")):
+            new.append("")                                      # and before the story text
+        lines[at:at] = new
+        return self.write_doc(handle, "\n".join(lines))
+
+    def toggle_ref(self, handle, keyword: str, tag: str, on: bool) -> bool:
+        """Add or remove `tag` from a document's `@keyword:` line."""
+        _, body = self.read_doc(handle)
+        lines = body.split("\n")
+        kw = keyword.lower()
+        for i, l in enumerate(lines):
+            m = re.match(r"^(@\w+)\s*:(.*)$", l.strip())
+            if m and m.group(1).lower() == kw:
+                vals = [v.strip() for v in m.group(2).split(",") if v.strip()]
+                names = [v.split("|")[0].strip().lower() for v in vals]
+                if on and tag.lower() not in names:
+                    vals.append(tag)
+                elif not on:
+                    vals = [v for v, n in zip(vals, names) if n != tag.lower()]
+                if vals:
+                    lines[i] = f"{m.group(1)}: {', '.join(vals)}"
+                else:
+                    del lines[i]
+                self.write_doc(handle, "\n".join(lines))
+                return True
+        if not on:
+            return False
+        at = None
+        for i, l in enumerate(lines[:60]):
+            if l.strip().startswith("@"):
+                at = i + 1
+        if at is None:
+            for i, l in enumerate(lines[:10]):
+                t = l.strip()
+                if t.startswith("#") or re.match(r"^%\s*(synopsis|short)", t, re.I):
+                    at = i + 1
+            lines[at or 0:at or 0] = ["", f"{keyword}: {tag}"] if at else [f"{keyword}: {tag}", ""]
+        else:
+            lines.insert(at, f"{keyword}: {tag}")
+        self.write_doc(handle, "\n".join(lines))
+        return True
+
     def rename(self, handle, name):
         with self.lock:
             self._check_writable()
@@ -437,7 +647,7 @@ class Project:
                 d = {"handle": n["handle"], "name": n["name"], "class": cls,
                      "layout": n["layout"], "words": count_text(body)["words"], "title": n["name"],
                      "level": None, "synopsis": "", "refs": {}, "tags": [], "todos": [],
-                     "target": None}
+                     "target": None, "when": "", "status": n.get("status"), "importance": n.get("importance")}
                 for ln, raw in enumerate(body.splitlines()):
                     line = raw.strip()
                     if line.startswith("#") and d["level"] is None:
@@ -461,6 +671,8 @@ class Project:
                             d["todos"].append({"text": m.group(1).strip(), "line": ln + 1})
                         elif m := _RE_TARGET.match(line):
                             d["target"] = int(m.group(1).replace(",", ""))
+                        elif (m := _RE_WHEN.match(line)) and not d["when"]:
+                            d["when"] = m.group(1).strip()
                 docs[n["handle"]] = d
             # back-references: which documents mention each tag
             used = {}

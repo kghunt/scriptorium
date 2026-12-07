@@ -125,3 +125,40 @@ Tap **👁** on a chapter to read it laid out as it will be in the book, without
 
 
 Use **⤓ Export** in the sidebar, or **Export…** on the Outline page. Choose Word (.docx), PDF, Markdown or plain text, and tick the chapters to include. You get one file, with each chapter on a new page and a centred `*  *  *` between scenes. Synopses, tags, comments and notes are left out. Chapters keep their whole-book numbers in an excerpt, and `##!` chapters such as a prologue aren't numbered.
+
+## Status, story dates, comments and snapshots
+
+On the Write page, the panel on the right (**ⓘ** on a phone) has, for the open document:
+
+- **Status:** Outline, Draft, Done or whatever labels you like (edit them under Settings → Status labels). These are novelWriter's own status and importance labels, so the desktop app shows them too. Each one appears as a coloured dot in the sidebar and on the Outline.
+- **When in the story:** a date or time in the story, such as `2029-03-14`, `March 2030` or `Year 2, Day 40`. It's saved in the chapter as `%Story.When:`, which novelWriter's Story view shows. The Timeline's **In story order** view lists chapters in the order events happen, shows the time between them, and flags chapters that happen before an earlier one (flashbacks).
+- **Comments:** select some text and tap **💬** to attach a comment to it. Commented text is shaded in the editor, and putting the cursor in it shows the comment. Comments follow their text as you edit around it. Every open comment is also listed on the To-dos page.
+- **Snapshots:** **+ Take** saves a copy of the document as it is now. **Compare** shows what has changed since then, and **Restore** brings that version back (the current text is saved as a snapshot first). Snapshots are also taken automatically before splitting, merging, replacing across the book and renaming tags. They're stored in the project's hidden `.scriptorium/snapshots` folder.
+- **Split at cursor** turns everything after the cursor into a new document. **Merge with next** adds the next document in the folder to the end of this one, and moves the other one to the Trash.
+
+## Reorganising
+
+Drag documents and folders in the sidebar, or chapter cards on the Outline, to move them. Drop onto the middle of a folder to put something inside it. On a phone, press and hold for a moment before dragging.
+
+## Plot grid and statistics
+
+- **Plot** shows a grid of chapters against your plotlines, or against characters, locations, objects, organisations or timeline notes. Tap a square to add or remove that tag in the chapter. Gaps show where a thread goes quiet.
+- **Stats** shows word and reading-time totals, average sentence length, how much is dialogue, chapter lengths, a spread of sentence lengths, your most used words and phrases you repeat. Tap a word or phrase to find it in the book.
+
+## Importing
+
+**⤒ Import** in the sidebar brings in a Word (.docx), Markdown (.md) or text (.txt) file. It can make one document per chapter, using the file's headings, or lines like "Chapter 3" and "Prologue" if there are no heading styles. Bold and italic are kept.
+
+## Beta reader links
+
+**🔗 Share** in the sidebar (or Settings → Beta reader links) makes a read-only link to chosen chapters. Readers see the book laid out like the reader view, and can select text to leave comments with their name. These arrive in your chapters, on the To-dos page, and as a notification. You can switch a link off, change its chapters, or give it an end date. The rest of Scriptorium is never reachable through a link.
+
+The reading pages are served on port 8443, and only addresses starting `/r/`. Straight away they work on your own Tailscale devices. To let people outside your Tailscale network open them, use **Tailscale Funnel**:
+
+1. In the Tailscale admin console, under **Access controls**, allow Funnel. Tailscale's docs call this the `funnel` node attribute; the console offers a button for it.
+2. In `tailscale/serve.json`, change `"${TS_CERT_DOMAIN}:8443": false` to `true` under `AllowFunnel`. Leave port 443 set to `false`, which keeps Scriptorium itself private.
+3. Restart the container. Links look like `https://scriptorium.<your-tailnet>.ts.net:8443/r/…`. To use another address, set `SHARE_URL` in `docker-compose.yml`.
+
+## Exporting to e-readers
+
+Export also offers **EPUB**, for Kindle (send it with Amazon's Send to Kindle), Kobo, Apple Books and other e-readers. It has a contents page and starts each chapter on a new page.
