@@ -93,6 +93,8 @@ The off-site copy is a mirror of the project. Older versions of changed files ar
 
 ## Troubleshooting
 
+- **"Permission denied" or "can't write to /projects":** on UGREEN, accounts are numbered in the order they were made, so yours may not be user 1000. Scriptorium now notices this and runs as the owner of your projects folder automatically (the container log says so). To find your numbers yourself, SSH in and run `id`, or `ls -ln /volume1/` to see who owns the folder, then set `PUID` and `PGID` in `docker-compose.yml` to match.
+
 - **"Couldn't load the project"**: the projects folder in `docker-compose.yml` is wrong. It must be the folder that contains `nwProject.nwx`.
 - **Read-only banner that won't go away**: the desktop app is open, or crashed and left `nwProject.lock` behind. Opening and closing novelWriter clears it.
 - **Can't save, permission denied**: check `PUID`/`PGID` in `docker-compose.yml`. On start, Scriptorium hands any root-owned folders (ones Docker created) back to that user, and logs a warning if it still can't write (`sudo docker logs scriptorium`). As a last resort, set `RUN_AS_ROOT: "true"`.

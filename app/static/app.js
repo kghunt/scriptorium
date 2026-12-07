@@ -1083,6 +1083,7 @@ async function renderProjects() {
   $("#view-projects h2").textContent = first ? "Welcome to Scriptorium" : "Projects";
   $("#projects").innerHTML = (first ? `<div class="welcome">
       <p>There are no projects yet. Give your book a title below and Scriptorium will set it up, with folders for the manuscript, characters, plot, locations and a timeline.</p>
+      ${r.rootProblem ? `<p class="warnbox">${esc(r.rootProblem)}</p>` : ""}
       <p class="muted">Already writing in novelWriter? Copy your project folder (the one containing <code>nwProject.nwx</code>) into the projects folder you set in <code>docker-compose.yml</code> (it's <code>${esc(r.root)}</code> inside the container), then reload this page.</p>
     </div>` : "") + `<div class="cards">${r.projects.map(p => p.error ? `<div class="card"><h4>${esc(p.name)}</h4><p>${esc(p.error)}</p></div>` : `
     <div class="card proj ${p.id === S.pid ? "cur" : ""}" data-pid="${p.id}"><h4>${esc(p.name)}</h4>

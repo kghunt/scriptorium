@@ -196,12 +196,38 @@ async def ro_handler(_, exc):
     return JSONResponse({"detail": str(exc)}, status_code=423)
 
 
+def folder_problem(path: str) -> str | None:
+    """None if the app can write to `path`, otherwise a plain explanation of how to fix it."""
+    import tempfile
+    try:
+        fd, tmp = tempfile.mkstemp(dir=path, prefix=".tmp_check_")
+        os.close(fd); os.unlink(tmp)
+        return None
+    except FileNotFoundError:
+        return (f"The folder {path} doesn't exist inside the container. Check the volume for it in "
+                "docker-compose.yml points at a folder that exists on the NAS.")
+    except OSError:
+        pass
+    uid, gid = (os.getuid(), os.getgid()) if hasattr(os, "getuid") else ("?", "?")
+    try:
+        st = os.stat(path)
+        owner = f"user {st.st_uid}, group {st.st_gid}, permissions {oct(st.st_mode)[-3:]}"
+        fix = (f'Set PUID: "{st.st_uid}" and PGID: "{st.st_gid}" in docker-compose.yml and redeploy, '
+               "so Scriptorium runs as the folder's owner.") if st.st_uid != 0 else \
+              "The folder belongs to root; restarting the container lets Scriptorium take it over."
+    except OSError:
+        owner, fix = "unknown", "Check PUID and PGID in docker-compose.yml."
+    return (f"Scriptorium can't write to {path}. It runs as user {uid}, group {gid}, but the folder is owned by "
+            f"{owner}. {fix}")
+
+
 @app.exception_handler(PermissionError)
 async def perm_handler(_, exc):
-    uid = os.getuid() if hasattr(os, "getuid") else "?"
-    return JSONResponse({"detail": f"Permission denied writing {getattr(exc, 'filename', '') or 'a file'}. "
-                         f"The app runs as user {uid}; check PUID/PGID in docker-compose.yml match the owner "
-                         "of the project folder."}, status_code=500)
+    where = getattr(exc, "filename", "") or PROJECTS_DIR
+    folder = where if os.path.isdir(where) else os.path.dirname(where)
+    msg = folder_problem(folder) or folder_problem(PROJECTS_DIR)
+    return JSONResponse({"detail": msg or f"Permission denied writing {where}. Check PUID/PGID in docker-compose.yml "
+                         "match the owner of your projects folder."}, status_code=500)
 
 
 @app.exception_handler(Exception)
@@ -1469,7 +1495,7 @@ def list_projects():
             out.append(_in_project(meta["id"], summary))
         except Exception as e:  # noqa: BLE001
             out.append({"id": meta["id"], "name": meta["name"], "folder": meta["rel"], "error": str(e)})
-    return {"root": PROJECTS_DIR, "projects": out}
+    return {"root": PROJECTS_DIR, "projects": out, "rootProblem": folder_problem(PROJECTS_DIR)}
 
 
 class NewProject(BaseModel):

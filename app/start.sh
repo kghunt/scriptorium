@@ -18,6 +18,20 @@ for d in /projects /project /backups /config/rclone; do
   find "$d" -user 0 -exec chown "$PUID:$PGID" {} + 2>/dev/null || true
 done
 
+# If the chosen user can't write to the projects folder but someone other than root owns it,
+# run as that owner instead (a common UGOS case: your account isn't user 1000).
+PDIR="${PROJECTS_DIR:-/projects}"
+[ -d "$PDIR" ] || PDIR=/project
+if [ -d "$PDIR" ] && ! setpriv --reuid="$PUID" --regid="$PGID" --clear-groups sh -c "touch '$PDIR/.scriptorium_check' && rm -f '$PDIR/.scriptorium_check'" 2>/dev/null; then
+  OWN_U=$(stat -c %u "$PDIR"); OWN_G=$(stat -c %g "$PDIR")
+  if [ "$OWN_U" != "0" ] && setpriv --reuid="$OWN_U" --regid="$OWN_G" --clear-groups sh -c "touch '$PDIR/.scriptorium_check' && rm -f '$PDIR/.scriptorium_check'" 2>/dev/null; then
+    echo "NOTE: user $PUID:$PGID can't write to $PDIR, so running as its owner $OWN_U:$OWN_G instead."
+    echo "      To make this permanent, set PUID: \"$OWN_U\" and PGID: \"$OWN_G\" in docker-compose.yml."
+    PUID=$OWN_U; PGID=$OWN_G
+    for d in /backups /config/rclone; do [ -d "$d" ] && chown -R "$PUID:$PGID" "$d" 2>/dev/null || true; done
+  fi
+fi
+
 # Check we can actually write, and explain if not.
 for d in /projects /backups; do
   if ! setpriv --reuid="$PUID" --regid="$PGID" --clear-groups sh -c "touch '$d/.scriptorium_check' && rm -f '$d/.scriptorium_check'" 2>/dev/null; then
