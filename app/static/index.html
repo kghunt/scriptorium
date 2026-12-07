@@ -20,6 +20,7 @@
   <button id="projName" title="Switch or create projects">Scriptorium</button>
   <nav id="tabs">
     <button data-view="write" class="on">Write</button>
+    <button data-view="search">Search</button>
     <button data-view="outline">Outline</button>
     <button data-view="characters">Characters</button>
     <button data-view="timeline">Timeline</button>
@@ -64,8 +65,24 @@
     <div id="edHead">
       <input id="docTitle" readonly>
       <span id="saveState"></span>
+      <button id="findBtn" class="icon" title="Find and replace in this chapter (Ctrl+F)">🔍</button>
       <button id="viewBtn" class="icon" title="View this chapter as it will read">👁</button>
       <button id="focusBtn" class="icon" title="Focus mode">⤢</button>
+    </div>
+    <div id="findBar" hidden>
+      <div class="frow">
+        <input id="fQ" placeholder="Find in this chapter" autocomplete="off" spellcheck="false" enterkeyhint="search">
+        <span id="fCount"></span>
+        <button id="fPrev" title="Previous (Shift+Enter)">↑</button><button id="fNext" title="Next (Enter)">↓</button>
+        <button id="fCase" class="tog" title="Match case">Aa</button><button id="fWord" class="tog" title="Whole words only">“ab”</button>
+        <button id="fRepTog" class="tog" title="Show replace (Ctrl+H)">⇄</button>
+        <button id="fBook" title="Search the whole book">Book</button>
+        <button id="fClose" title="Close (Esc)">✕</button>
+      </div>
+      <div class="frow" id="fRepRow" hidden>
+        <input id="fR" placeholder="Replace with" autocomplete="off" spellcheck="false">
+        <button id="fRep" title="Replace this match and go to the next">Replace</button><button id="fAll" title="Replace every match in this chapter">All</button>
+      </div>
     </div>
     <div id="fmtBar" role="toolbar" aria-label="Formatting">
       <button data-fmt="bold" title="Bold (Ctrl+B)"><b>B</b></button>
@@ -110,6 +127,18 @@
     </details>
   </aside>
 
+  <section id="view-search" class="view"><h2>Search the book</h2>
+    <div id="sForm">
+      <div class="frow"><input id="sQ" placeholder="Find" autocomplete="off" spellcheck="false" enterkeyhint="search"><button id="sGo" class="primary">Search</button></div>
+      <div class="frow"><input id="sR" placeholder="Replace with (optional)" autocomplete="off" spellcheck="false"><button id="sRep" disabled>Replace…</button></div>
+      <div class="frow sopts">
+        <label><input type="checkbox" id="sCase"> Match case</label>
+        <label><input type="checkbox" id="sWord"> Whole words</label>
+        <label>In <select id="sScope"><option value="all">Everything (chapters and notes)</option><option value="novel">Manuscript only</option></select></label>
+      </div>
+    </div>
+    <div id="sResults"></div>
+  </section>
   <section id="view-outline" class="view"><h2>Outline</h2><div id="outline"></div></section>
   <section id="view-characters" class="view"><h2>Characters <button id="newChar">+ New character</button></h2><div id="chars"></div></section>
   <section id="view-timeline" class="view"><h2>Timeline</h2><div id="timeline"></div></section>

@@ -70,6 +70,35 @@ main{display:flex;height:calc(100% - 48px)}
 #edHl .kw .t{color:#9fc7ba}
 #edHl .kw .t.miss{color:var(--danger);text-decoration:underline wavy}
 #edHl .code{color:#8f8a7e}
+/* find */
+#edWrap.finding #editor{color:var(--text)}
+#edWrap.finding #edHl{visibility:visible;color:transparent}
+#edWrap.finding #edHl *{color:transparent;text-shadow:none}
+#edHl mark{background:#d9a55b55;color:transparent;border-radius:2px}
+#edHl mark.cur{background:#e8902acc;box-shadow:0 0 0 1px #ffb24d}
+#findBar{display:grid;gap:6px;padding:6px 10px;background:var(--panel);border-bottom:1px solid var(--line)}
+#findBar[hidden]{display:none}
+.frow{display:flex;gap:6px;align-items:center}
+.frow input{flex:1;min-width:0}
+#findBar button{padding:4px 9px;font-size:13px;flex:none}
+#findBar .tog.on{background:var(--accent);color:#1b1300;border-color:var(--accent)}
+#fCount{font-size:12px;color:var(--muted);white-space:nowrap;min-width:4.5em;text-align:right}
+#fCount.none{color:var(--danger)}
+#sForm{display:grid;gap:8px;max-width:760px;margin-bottom:16px}
+.sopts{flex-wrap:wrap;gap:14px;font-size:14px;color:var(--muted)}
+.sopts label{display:flex;align-items:center;gap:6px}.sopts input{width:auto;margin:0}
+#sResults{max-width:900px}
+.sdoc{margin:0 0 14px;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.sdocname{padding:8px 12px;background:var(--panel2);font-family:var(--serif);font-size:16px}
+.sdocname a{cursor:pointer}
+.shit{display:flex;gap:10px;padding:7px 12px;border-top:1px solid var(--line);cursor:pointer;font-size:14px;line-height:1.45}
+.shit:hover{background:var(--panel)}
+.sln{color:var(--muted);font-size:12px;min-width:2.2em;text-align:right;padding-top:2px}
+.stx{overflow-wrap:anywhere}
+.stx mark{background:#d9a55b;color:#1b1300;border-radius:2px;padding:0 1px}
+@media (max-width:900px){ #fBook{display:none} body.kb #findBar{order:1}
+  #findBar .frow:first-child{flex-wrap:wrap} #fQ{flex:1 1 100%} #fCount{margin-right:auto;text-align:left;min-width:0} }
+#findBar{min-width:0;max-width:100%}
 #fmtBar{display:flex;gap:4px;padding:6px 12px;border-bottom:1px solid var(--line);overflow-x:auto;scrollbar-width:none;background:var(--panel);flex:none}
 #fmtBar::-webkit-scrollbar{display:none}
 #fmtBar button{padding:3px 9px;font-size:13px;white-space:nowrap;flex:none}

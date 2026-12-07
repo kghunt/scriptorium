@@ -411,7 +411,17 @@ let hlFrame;
 function renderHl() {
   cancelAnimationFrame(hlFrame);
   hlFrame = requestAnimationFrame(() => {
-    hl.innerHTML = ed.value.split("\n").map(hlLine).join("\n") + "\n​";
+    if (F.open && F.rx) {
+      // while finding: plain text with the matches marked (same widths, so they sit under the words)
+      const v = ed.value; let out = "", last = 0;
+      F.matches.forEach((m, i) => {
+        out += esc(v.slice(last, m[0])) + `<mark${i === F.cur ? ' class="cur"' : ""}>${esc(v.slice(m[0], m[1]))}</mark>`;
+        last = m[1];
+      });
+      hl.innerHTML = out + esc(v.slice(last)) + "\n​";
+    } else {
+      hl.innerHTML = ed.value.split("\n").map(hlLine).join("\n") + "\n​";
+    }
     hl.scrollTop = ed.scrollTop;
   });
 }
@@ -423,6 +433,148 @@ function setHl(on) {
 }
 setHl(localStorage.getItem("sc_hl") !== "0");
 keyboardAware();
+
+// ------------------------------------------------------------- find and replace (this chapter)
+const F = { open: false, rx: null, matches: [], cur: -1 };
+function findRegex(q, cas, word) {
+  if (!q) return null;
+  let src = q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (word) src = `(?<![\\p{L}\\p{N}_])${src}(?![\\p{L}\\p{N}_])`;
+  return new RegExp(src, "gu" + (cas ? "" : "i"));
+}
+function findCompute(keepFrom) {
+  F.rx = findRegex($("#fQ").value, $("#fCase").classList.contains("on"), $("#fWord").classList.contains("on"));
+  F.matches = [];
+  if (F.rx) for (const m of ed.value.matchAll(F.rx)) { if (!m[0].length) break; F.matches.push([m.index, m.index + m[0].length]); }
+  const from = keepFrom ?? ed.selectionStart;
+  F.cur = F.matches.length ? Math.max(0, F.matches.findIndex(m => m[0] >= from)) : -1;
+  if (F.cur < 0 && F.matches.length) F.cur = 0;
+  findShow(false);
+}
+function findShow(scroll = true) {
+  const n = F.matches.length, q = $("#fQ").value;
+  $("#fCount").textContent = !q ? "" : n ? `${F.cur + 1} of ${n}` : "No matches";
+  $("#fCount").classList.toggle("none", !!q && !n);
+  edWrap.classList.toggle("finding", F.open && !!F.rx);
+  renderHl();
+  if (scroll && F.cur >= 0) requestAnimationFrame(() => requestAnimationFrame(() => {
+    const m = hl.querySelector("mark.cur"); if (!m) return;
+    const top = m.offsetTop - ed.clientHeight / 3;
+    if (m.offsetTop < ed.scrollTop + 20 || m.offsetTop > ed.scrollTop + ed.clientHeight - 60) ed.scrollTop = Math.max(0, top);
+    const [a, b] = F.matches[F.cur]; ed.setSelectionRange(a, b);
+  }));
+}
+function findStep(d) {
+  if (!F.matches.length) return;
+  F.cur = (F.cur + d + F.matches.length) % F.matches.length; findShow();
+}
+function findOpen(withReplace, q) {
+  if (!S.doc) return;
+  F.open = true; $("#findBar").hidden = false;
+  if (withReplace != null) { $("#fRepRow").hidden = !withReplace; $("#fRepTog").classList.toggle("on", withReplace); }
+  const sel = ed.value.slice(ed.selectionStart, ed.selectionEnd);
+  if (q != null) $("#fQ").value = q; else if (sel && !sel.includes("\n") && sel.length < 80) $("#fQ").value = sel;
+  findCompute(); $("#fQ").focus(); $("#fQ").select();
+  if (F.cur >= 0) findShow();
+}
+function findClose() {
+  F.open = false; $("#findBar").hidden = true; edWrap.classList.remove("finding"); renderHl();
+  const m = F.matches[F.cur]; ed.focus(); if (m) ed.setSelectionRange(m[0], m[1]);
+}
+function findReplaceOne() {
+  if (ed.readOnly || F.cur < 0) return;
+  const [a, b] = F.matches[F.cur], r = $("#fR").value;
+  edit(a, b, r, a + r.length);
+  findCompute(a + r.length); findShow(); $("#fR").focus();
+}
+function findReplaceAll() {
+  if (ed.readOnly || !F.matches.length) return;
+  const n = F.matches.length, r = $("#fR").value;
+  const text = ed.value.replace(F.rx, () => r);
+  edit(0, ed.value.length, text, 0);        // one step, so Ctrl+Z undoes it
+  findCompute(0); toast(`Replaced ${n}`); $("#fR").focus();
+}
+$("#findBtn").onclick = () => F.open ? findClose() : findOpen();
+$("#fClose").onclick = findClose;
+$("#fNext").onclick = () => findStep(1);
+$("#fPrev").onclick = () => findStep(-1);
+$("#fRep").onclick = findReplaceOne;
+$("#fAll").onclick = findReplaceAll;
+$("#fBook").onclick = () => { $("#sQ").value = $("#fQ").value; $("#sR").value = $("#fR").value;
+  $("#sCase").checked = $("#fCase").classList.contains("on"); $("#sWord").checked = $("#fWord").classList.contains("on");
+  showView("search").then(() => { if ($("#sQ").value) runSearch(); }); };
+$$("#findBar .tog").forEach(b => b.onclick = () => {
+  b.classList.toggle("on");
+  if (b.id === "fRepTog") { $("#fRepRow").hidden = !b.classList.contains("on"); if (!$("#fRepRow").hidden) $("#fR").focus(); }
+  else findCompute(F.matches[F.cur]?.[0]);
+});
+$("#findBar").addEventListener("mousedown", e => { if (e.target.closest("button")) e.preventDefault(); });
+$("#fQ").addEventListener("input", () => findCompute(F.matches[F.cur]?.[0] ?? ed.selectionStart));
+$("#findBar").addEventListener("keydown", e => {
+  if (e.key === "Escape") { e.preventDefault(); findClose(); }
+  else if (e.key === "Enter" && e.target.id === "fQ") { e.preventDefault(); findStep(e.shiftKey ? -1 : 1); }
+  else if (e.key === "Enter" && e.target.id === "fR") { e.preventDefault(); (e.ctrlKey || e.metaKey) ? findReplaceAll() : findReplaceOne(); }
+});
+ed.addEventListener("input", () => { if (F.open) findCompute(F.matches[F.cur]?.[0]); });
+document.addEventListener("keydown", e => {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || S.view !== "write" || !S.doc) return;
+  const k = e.key.toLowerCase();
+  if (k === "f" && !e.shiftKey) { e.preventDefault(); findOpen(); }
+  else if (k === "h") { e.preventDefault(); findOpen(true); }
+  else if (k === "f" && e.shiftKey) { e.preventDefault(); $("#fBook").onclick(); }
+});
+
+// ------------------------------------------------------------- search the whole book
+async function runSearch() {
+  const q = $("#sQ").value; if (!q) { $("#sResults").innerHTML = ""; return; }
+  if (S.dirty) await save();
+  const p = new URLSearchParams({ q, case: $("#sCase").checked ? 1 : 0, word: $("#sWord").checked ? 1 : 0, scope: $("#sScope").value });
+  let r;
+  try { r = await api("GET", "/api/search?" + p); }
+  catch (e) { $("#sResults").innerHTML = `<p class="muted">${esc(S.offline ? "Searching the whole book needs a connection to the NAS. Find in a chapter (🔍) still works offline." : e.message)}</p>`; return; }
+  S.search = { q, r, opts: { case: $("#sCase").checked, word: $("#sWord").checked } };
+  $("#sRep").disabled = !r.total;
+  if (!r.total) { $("#sResults").innerHTML = `<p class="muted">No matches for “${esc(q)}”.</p>`; return; }
+  $("#sResults").innerHTML = `<p class="muted">${fmt(r.total)}${r.more ? "+" : ""} match${r.total > 1 ? "es" : ""} in ${r.results.length} document${r.results.length > 1 ? "s" : ""}</p>` +
+    r.results.map(d => `<div class="sdoc"><div class="sdocname"><a data-open="${d.handle}">${esc(d.name)}</a> <span class="muted">${d.hits.length}${d.layout === "NOTE" ? " · note" : ""}</span></div>` +
+      d.hits.map(h => `<div class="shit" data-h="${d.handle}" data-line="${h.line}" data-col="${h.col}" data-len="${h.len}"><span class="sln">${h.line}</span><span class="stx">${h.cut ? "…" : ""}${esc(h.before)}<mark>${esc(h.match)}</mark>${esc(h.after)}</span></div>`).join("") + `</div>`).join("");
+}
+$("#sGo").onclick = runSearch;
+$("#sQ").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); runSearch(); } });
+["#sCase", "#sWord", "#sScope"].forEach(id => $(id).addEventListener("change", () => $("#sQ").value && runSearch()));
+$("#sResults").addEventListener("click", async e => {
+  const hit = e.target.closest(".shit");
+  if (!hit) return;
+  const { h, line, col, len } = hit.dataset;
+  await select(h, +line);
+  const start = ed.value.split("\n").slice(0, line - 1).join("\n").length + (line > 1 ? 1 : 0) + +col;
+  $("#fCase").classList.toggle("on", S.search.opts.case); $("#fWord").classList.toggle("on", S.search.opts.word);
+  const rep = $("#sR").value; if (rep) $("#fR").value = rep;
+  ed.setSelectionRange(start, start + +len);
+  findOpen(!!rep, S.search.q); findCompute(start); findShow();
+});
+$("#sRep").onclick = async () => {
+  const s = S.search; if (!s) return;
+  const repl = $("#sR").value;
+  const rows = s.r.results.map(d => `<label class="exdoc"><input type="checkbox" value="${d.handle}" checked> ${esc(d.name)} <span class="muted">(${d.hits.length})</span></label>`).join("");
+  $("#dlgOk").textContent = "Replace";
+  const ok = await ask("Replace across the book", `<div class="exform">
+    <p>Replace every “<b>${esc(s.q)}</b>” with “<b>${esc(repl)}</b>”${repl ? "" : " (nothing, so the matches are deleted)"} in:</p>
+    <div class="exlist">${rows}</div>
+    <p class="muted exhint">This changes the files on the NAS straight away. Each chapter keeps working with novelWriter. To undo, search for the new text and replace it back.</p></div>`);
+  $("#dlgOk").textContent = "OK";
+  if (!ok) return;
+  const handles = $$("#dlgBody .exlist input").filter(c => c.checked).map(c => c.value);
+  if (!handles.length) return;
+  try {
+    if (S.dirty) await save();
+    const r = await api("POST", "/api/replace", { q: s.q, repl, case: s.opts.case, word: s.opts.word, handles });
+    toast(`Replaced ${r.replacements} in ${r.docs} document${r.docs === 1 ? "" : "s"}`);
+    for (const c of r.changed) DB.del("cache", cacheKey("/api/docs/" + c.handle));
+    if (S.doc && r.changed.some(c => c.handle === S.doc.handle)) await openDoc(S.doc.handle);
+    await load(); runSearch();
+  } catch (e) { alert("Replace failed: " + e.message); }
+};
 
 // ------------------------------------------------------------- formatting toolbar
 function edit(start, end, text, selStart, selEnd) {
@@ -622,6 +774,7 @@ async function showView(v) {
   $$(".view").forEach(s => s.classList.toggle("on", s.id === "view-" + v));
   $("#info").style.display = v === "write" ? "" : "none";
   if (location.hash.slice(1) !== v) history.replaceState(null, "", v === "write" ? location.pathname : "#" + v);
+  if (v === "search") setTimeout(() => $("#sQ").focus(), 50);
   const fn = { outline: renderOutline, characters: renderChars, timeline: renderTimeline, todos: renderTodos, goals: renderGoals, sprint: renderSprint, settings: renderSettings, projects: renderProjects }[v];
   if (fn) guard(fn);
 }

@@ -290,6 +290,80 @@ def export_manuscript(fmt: str = "docx", docs: str = "", number: int = 1):
         "Cache-Control": "no-store"})
 
 
+# ------------------------------------------------------------------ search and replace
+def _pattern(q: str, case: bool, word: bool):
+    if not q:
+        raise HTTPException(400, "Type something to search for")
+    body = re.escape(q)
+    if word:
+        body = rf"(?<!\w){body}(?!\w)"
+    return re.compile(body, 0 if case else re.IGNORECASE)
+
+
+def _search_docs(scope: str):
+    p = P()
+    for cls, n in p.ordered_files():
+        if cls in ("TRASH", "ARCHIVE"):
+            continue
+        if scope == "novel" and cls != "NOVEL":
+            continue
+        yield cls, n
+
+
+@app.get("/api/search")
+def search(q: str, case: int = 0, word: int = 0, scope: str = "all"):
+    """Every match in the project, grouped by document, in tree order."""
+    rx = _pattern(q, bool(case), bool(word))
+    p = P()
+    results, total, LIMIT = [], 0, 2000
+    for cls, n in _search_docs(scope):
+        body = p.read_doc(n["handle"])[1]
+        hits = []
+        for ln, line in enumerate(body.split("\n"), 1):
+            for m in rx.finditer(line):
+                total += 1
+                if total > LIMIT:
+                    break
+                a, b = m.start(), m.end()
+                hits.append({"line": ln, "col": a, "len": b - a,
+                             "before": line[max(0, a - 50):a], "match": line[a:b],
+                             "after": line[b:b + 70], "cut": a > 50})
+        if hits:
+            results.append({"handle": n["handle"], "name": n["name"], "class": cls,
+                            "layout": n.get("layout"), "hits": hits})
+    return {"results": results, "total": min(total, LIMIT), "more": total > LIMIT}
+
+
+class ReplaceBody(BaseModel):
+    q: str
+    repl: str = ""
+    case: bool = False
+    word: bool = False
+    handles: list[str]
+
+
+@app.post("/api/replace")
+def replace_all(x: ReplaceBody):
+    """Replace every match in the chosen documents."""
+    rx = _pattern(x.q, x.case, x.word)
+    p = P()
+    docs = reps = 0
+    changed = []
+    with p.lock:
+        for h in x.handles:
+            body = p.read_doc(h)[1]
+            new, n = rx.subn(lambda m: x.repl, body)
+            if n:
+                p.write_doc(h, new)
+                docs += 1; reps += n
+                changed.append({"handle": h, "hash": _hash(new)})
+    try:
+        _push_events()
+    except Exception:
+        pass
+    return {"docs": docs, "replacements": reps, "changed": changed, "novelWords": p.novel_words()}
+
+
 @app.get("/api/preview")
 def preview(docs: str = "", number: int = 1):
     """Chapters laid out as they'd read in the book, for the in-app reader."""
